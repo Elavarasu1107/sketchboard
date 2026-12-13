@@ -1,5 +1,5 @@
 services:
-  backend:
+  sketchboard-backend:
     build:
       context: ./backend
     container_name: sketchboard-backend
@@ -23,7 +23,7 @@ services:
       retries: 3
       start_period: 15s
 
-  frontend:
+  sketchboard-frontend:
     build:
       context: ./frontend
     container_name: sketchboard-frontend
@@ -31,7 +31,7 @@ services:
     ports:
       - "8010:80"
     depends_on:
-      backend:
+      sketchboard-backend:
         condition: service_healthy
     networks:
       - server_network
