@@ -1,0 +1,49 @@
+services:
+  backend:
+    build:
+      context: ./backend
+    container_name: sketchboard-backend
+    restart: unless-stopped
+    volumes:
+      - ./backend/.secrets.toml:/app/.secrets.toml:ro
+    networks:
+      - server_network
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+        reservations:
+          cpus: "0.25"
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  frontend:
+    build:
+      context: ./frontend
+    container_name: sketchboard-frontend
+    restart: unless-stopped
+    ports:
+      - "8010:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - server_network
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 128M
+        reservations:
+          cpus: "0.1"
+          memory: 32M
+
+networks:
+  server_network:
+    external: true
