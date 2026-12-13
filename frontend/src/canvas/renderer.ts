@@ -154,21 +154,36 @@ export function drawElement(
 
   if (el.type === "pen") {
     const pts = el.data.points || [];
+    const hasPressure = pts.some((pt) => pt.p !== undefined);
     if (pts.length > 0) {
-      ctx.beginPath();
-      ctx.moveTo(pts[0].x, pts[0].y);
-      if (pts.length === 1) {
-        ctx.lineTo(pts[0].x + 0.1, pts[0].y + 0.1);
-      } else {
-        for (let i = 1; i < pts.length - 1; i++) {
-          const midX = (pts[i].x + pts[i + 1].x) / 2;
-          const midY = (pts[i].y + pts[i + 1].y) / 2;
-          ctx.quadraticCurveTo(pts[i].x, pts[i].y, midX, midY);
+      if (hasPressure && pts.length > 1) {
+        const baseWidth = el.data.strokeWidth || 2;
+        for (let i = 0; i < pts.length - 1; i++) {
+          const p0 = pts[i];
+          const p1 = pts[i + 1];
+          const pressure = ((p0.p ?? 0.5) + (p1.p ?? 0.5)) / 2;
+          ctx.lineWidth = Math.max(1, baseWidth * (0.4 + pressure * 1.2));
+          ctx.beginPath();
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(p1.x, p1.y);
+          ctx.stroke();
         }
-        const last = pts[pts.length - 1];
-        ctx.lineTo(last.x, last.y);
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        if (pts.length === 1) {
+          ctx.lineTo(pts[0].x + 0.1, pts[0].y + 0.1);
+        } else {
+          for (let i = 1; i < pts.length - 1; i++) {
+            const midX = (pts[i].x + pts[i + 1].x) / 2;
+            const midY = (pts[i].y + pts[i + 1].y) / 2;
+            ctx.quadraticCurveTo(pts[i].x, pts[i].y, midX, midY);
+          }
+          const last = pts[pts.length - 1];
+          ctx.lineTo(last.x, last.y);
+        }
+        ctx.stroke();
       }
-      ctx.stroke();
     }
   } else if (el.type === "rect") {
     const b = getElementBounds(el);

@@ -108,6 +108,16 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
   const eraseSnapshotRef = useRef<BoardElement[] | null>(null);
   const spaceDownRef = useRef(false);
   const panStartRef = useRef({ x: 0, y: 0, camX: 0, camY: 0 });
+  const activeTouchesRef = useRef<Map<number, { sx: number; sy: number }>>(new Map());
+  const pinchStateRef = useRef<{
+    dist: number;
+    midX: number;
+    midY: number;
+    camX: number;
+    camY: number;
+    zoom: number;
+  } | null>(null);
+  const lastPenSeenRef = useRef(0);
 
   const drawingElRef = useRef<BoardElement | null>(null);
   const draggingRef = useRef<{
@@ -268,7 +278,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
       z_index: elements.length + 1,
       data: {
         ...orig.data,
-        points: orig.data.points?.map((p) => ({ x: p.x + 20, y: p.y + 20 })),
+        points: orig.data.points?.map((p) => ({ ...p, x: p.x + 20, y: p.y + 20 })),
       },
     };
     upsertElement(copy, true);
@@ -476,6 +486,43 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
+
+    if (e.pointerType === "pen") {
+      lastPenSeenRef.current = Date.now();
+    }
+
+    if (e.pointerType === "touch") {
+      activeTouchesRef.current.set(e.pointerId, { sx, sy });
+      if (activeTouchesRef.current.size === 2) {
+        // Two-finger pinch/pan: cancel any accidental single-finger draw/drag
+        drawingElRef.current = null;
+        draggingRef.current = null;
+        isErasingRef.current = false;
+        eraseSnapshotRef.current = null;
+        isPanningRef.current = false;
+
+        const pts = Array.from(activeTouchesRef.current.values());
+        const dist = Math.max(1, Math.hypot(pts[1].sx - pts[0].sx, pts[1].sy - pts[0].sy));
+        const midX = (pts[0].sx + pts[1].sx) / 2;
+        const midY = (pts[0].sy + pts[1].sy) / 2;
+        const curCam = useBoardStore.getState().camera;
+        pinchStateRef.current = {
+          dist,
+          midX,
+          midY,
+          camX: curCam.x,
+          camY: curCam.y,
+          zoom: curCam.zoom,
+        };
+        return;
+      }
+      if (activeTouchesRef.current.size > 2) return;
+      // Palm rejection: ignore single-finger touch shortly after active stylus use
+      if (Date.now() - lastPenSeenRef.current < 1500) {
+        return;
+      }
+    }
+
     const world = screenToWorld(sx, sy);
 
     if (e.button === 2 || e.button === 1 || spaceDownRef.current) {
@@ -541,6 +588,17 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
       return;
     }
 
+    const penPoint =
+      tool === "pen"
+        ? {
+            x: world.x,
+            y: world.y,
+            ...(e.pointerType === "pen" && e.pressure > 0
+              ? { p: Number(e.pressure.toFixed(2)) }
+              : {}),
+          }
+        : null;
+
     const newEl: BoardElement = {
       id: generateId(),
       type: tool as ElementType,
@@ -554,7 +612,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
         fill: fillColor,
         strokeWidth,
         opacity,
-        points: tool === "pen" ? [{ x: world.x, y: world.y }] : undefined,
+        points: penPoint ? [penPoint] : undefined,
       },
     };
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -565,6 +623,33 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
+
+    if (e.pointerType === "pen") {
+      lastPenSeenRef.current = Date.now();
+    }
+
+    if (e.pointerType === "touch" && activeTouchesRef.current.has(e.pointerId)) {
+      activeTouchesRef.current.set(e.pointerId, { sx, sy });
+      if (activeTouchesRef.current.size === 2 && pinchStateRef.current) {
+        const pts = Array.from(activeTouchesRef.current.values());
+        const newDist = Math.max(1, Math.hypot(pts[1].sx - pts[0].sx, pts[1].sy - pts[0].sy));
+        const newMidX = (pts[0].sx + pts[1].sx) / 2;
+        const newMidY = (pts[0].sy + pts[1].sy) / 2;
+        const base = pinchStateRef.current;
+        const nextZoom = Math.min(4, Math.max(0.2, Number((base.zoom * (newDist / base.dist)).toFixed(2))));
+        const wx = base.midX / base.zoom - base.camX;
+        const wy = base.midY / base.zoom - base.camY;
+        setCamera({
+          zoom: nextZoom,
+          x: newMidX / nextZoom - wx,
+          y: newMidY / nextZoom - wy,
+        });
+        return;
+      }
+      if (activeTouchesRef.current.size >= 2) return;
+      if (Date.now() - lastPenSeenRef.current < 1500) return;
+    }
+
     const world = screenToWorld(sx, sy);
 
     const now = Date.now();
@@ -597,7 +682,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
           origEl.type === "pen" && origEl.data.points
             ? {
                 ...origEl.data,
-                points: origEl.data.points.map((p) => ({ x: p.x + dx, y: p.y + dy })),
+                points: origEl.data.points.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy })),
               }
             : origEl.data,
       };
@@ -608,7 +693,14 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     const active = drawingElRef.current;
     if (active) {
       if (active.type === "pen") {
-        active.data.points = [...(active.data.points || []), { x: world.x, y: world.y }];
+        const nextPt = {
+          x: world.x,
+          y: world.y,
+          ...(e.pointerType === "pen" && e.pressure > 0
+            ? { p: Number(e.pressure.toFixed(2)) }
+            : {}),
+        };
+        active.data.points = [...(active.data.points || []), nextPt];
       } else {
         active.width = world.x - active.x;
         active.height = world.y - active.y;
@@ -616,7 +708,13 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e?: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e && e.pointerType === "touch") {
+      activeTouchesRef.current.delete(e.pointerId);
+      if (activeTouchesRef.current.size < 2) {
+        pinchStateRef.current = null;
+      }
+    }
     if (isErasingRef.current) {
       isErasingRef.current = false;
       const prev = eraseSnapshotRef.current;

@@ -14,6 +14,7 @@ export type ElementType = "pen" | "rect" | "ellipse" | "line" | "arrow" | "text"
 export interface Point {
   x: number;
   y: number;
+  p?: number;
 }
 
 export interface ElementData {
