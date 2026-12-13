@@ -35,6 +35,7 @@ import { ConfirmModal } from "../components/ConfirmModal";
 import { PromptModal } from "../components/PromptModal";
 import { ShareModal } from "../components/ShareModal";
 import { useBoardStore } from "../store/useBoardStore";
+import { generateId } from "../utils/id";
 import type { BoardDetail, BoardElement, ElementType, ToolType } from "../types";
 
 interface EditorPageProps {
@@ -99,7 +100,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
-  const clientIdRef = useRef<string>(crypto.randomUUID());
+  const clientIdRef = useRef<string>(generateId());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isPanningRef = useRef(false);
@@ -261,7 +262,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     if (!orig) return;
     const copy: BoardElement = {
       ...orig,
-      id: crypto.randomUUID(),
+      id: generateId(),
       x: orig.x + 20,
       y: orig.y + 20,
       z_index: elements.length + 1,
@@ -451,7 +452,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
         } else {
           const replacements: BoardElement[] = runs.map((pts, rIdx) => ({
             ...hit,
-            id: rIdx === 0 ? hit.id : crypto.randomUUID(),
+            id: rIdx === 0 ? hit.id : generateId(),
             x: pts[0].x,
             y: pts[0].y,
             data: { ...hit.data, points: pts },
@@ -529,7 +530,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
         });
         return;
       }
-      const id = crypto.randomUUID();
+      const id = generateId();
       setEditingText({
         id,
         x: world.x,
@@ -541,7 +542,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     }
 
     const newEl: BoardElement = {
-      id: crypto.randomUUID(),
+      id: generateId(),
       type: tool as ElementType,
       x: world.x,
       y: world.y,
