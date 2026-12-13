@@ -61,6 +61,10 @@ class CollaboratorAdd(BaseModel):
     role: Literal["viewer", "editor"] = "editor"
 
 
+class OwnershipTransfer(BaseModel):
+    new_owner_id: str
+
+
 class CollaboratorOut(BaseModel):
     user_id: str
     username: str

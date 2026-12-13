@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import or_, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -14,6 +14,7 @@ from app.schemas import (
     BoardUpdate,
     CollaboratorAdd,
     CollaboratorOut,
+    OwnershipTransfer,
 )
 
 router = APIRouter(prefix="/api/boards", tags=["boards"])
@@ -258,6 +259,75 @@ async def remove_collaborator(
     if collab:
         await db.delete(collab)
         await db.commit()
+
+
+@router.post("/{board_id}/transfer-ownership", response_model=BoardDetailOut)
+async def transfer_ownership(
+    board_id: str,
+    payload: OwnershipTransfer,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    stmt = (
+        select(Board)
+        .where(Board.id == board_id)
+        .options(selectinload(Board.collaborators))
+    )
+    result = await db.execute(stmt)
+    board = result.scalar_one_or_none()
+    if not board:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Board not found")
+    if board.owner_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only owner can transfer ownership")
+    if payload.new_owner_id == current_user.id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You are already the owner")
+
+    target_res = await db.execute(select(User).where(User.id == payload.new_owner_id))
+    new_owner = target_res.scalar_one_or_none()
+    if not new_owner:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target user not found")
+
+    await db.execute(
+        delete(BoardCollaborator).where(
+            BoardCollaborator.board_id == board_id,
+            BoardCollaborator.user_id == new_owner.id,
+        )
+    )
+    db.add(BoardCollaborator(board_id=board_id, user_id=current_user.id, role=BoardRole.EDITOR.value))
+    board.owner_id = new_owner.id
+    await db.commit()
+    db.expire_all()
+
+    refreshed = await db.execute(
+        select(Board)
+        .where(Board.id == board_id)
+        .options(
+            selectinload(Board.owner),
+            selectinload(Board.collaborators).selectinload(BoardCollaborator.user),
+        )
+    )
+    updated_board = refreshed.scalar_one()
+
+    elem_res = await db.execute(
+        select(BoardElement)
+        .where(BoardElement.board_id == board_id, BoardElement.is_deleted.is_(False))
+        .order_by(BoardElement.z_index.asc(), BoardElement.updated_at.asc())
+    )
+    elements = [BoardElementSchema.model_validate(el) for el in elem_res.scalars().all()]
+    collaborators = [
+        CollaboratorOut(
+            user_id=c.user_id,
+            username=c.user.username,
+            email=c.user.email,
+            role=c.role,
+        )
+        for c in updated_board.collaborators
+    ]
+    return BoardDetailOut(
+        **to_board_out(updated_board, BoardRole.EDITOR.value).model_dump(),
+        elements=elements,
+        collaborators=collaborators,
+    )
 
 
 @router.post("/{board_id}/import", response_model=list[BoardElementSchema])

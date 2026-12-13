@@ -182,6 +182,52 @@ def test_board_crud_and_collaborator_roles():
         assert anon_view.json()["role"] == "viewer"
 
 
+def test_transfer_board_ownership():
+    with TestClient(app) as client:
+        alice = register_user(client, "alice", "alice@example.com")
+        bob = register_user(client, "bob", "bob@example.com")
+        alice_headers = {"Authorization": f"Bearer {alice['access_token']}"}
+        bob_headers = {"Authorization": f"Bearer {bob['access_token']}"}
+
+        board = client.post("/api/boards", json={"name": "Handover Board"}, headers=alice_headers).json()
+        board_id = board["id"]
+
+        client.post(
+            f"/api/boards/{board_id}/collaborators",
+            json={"username_or_email": "bob", "role": "viewer"},
+            headers=alice_headers,
+        )
+
+        # Non-owner cannot transfer
+        assert (
+            client.post(
+                f"/api/boards/{board_id}/transfer-ownership",
+                json={"new_owner_id": bob["user"]["id"]},
+                headers=bob_headers,
+            ).status_code
+            == 403
+        )
+
+        # Owner transfers to Bob
+        res = client.post(
+            f"/api/boards/{board_id}/transfer-ownership",
+            json={"new_owner_id": bob["user"]["id"]},
+            headers=alice_headers,
+        )
+        assert res.status_code == 200
+        data = res.json()
+        assert data["owner_id"] == bob["user"]["id"]
+        assert data["owner_username"] == "bob"
+        assert data["role"] == "editor"
+        assert len(data["collaborators"]) == 1
+        assert data["collaborators"][0]["username"] == "alice"
+        assert data["collaborators"][0]["role"] == "editor"
+
+        # Bob is now owner and Alice cannot delete
+        assert client.get(f"/api/boards/{board_id}", headers=bob_headers).json()["role"] == "owner"
+        assert client.delete(f"/api/boards/{board_id}", headers=alice_headers).status_code == 403
+
+
 def test_websocket_sync_and_viewer_restriction():
     with TestClient(app) as client:
         alice = register_user(client, "alice", "alice@example.com")

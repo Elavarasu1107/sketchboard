@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, Copy, Link2, Loader2, Trash2, UserPlus, X } from "lucide-react";
+import { Check, Copy, Crown, Link2, Loader2, Trash2, UserPlus, X } from "lucide-react";
 import { api } from "../api/client";
 import { ConfirmModal } from "./ConfirmModal";
 import type { BoardDetail, Collaborator } from "../types";
@@ -17,6 +17,7 @@ export function ShareModal({ board, onClose, onUpdated }: ShareModalProps) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [removingCollab, setRemovingCollab] = useState<Collaborator | null>(null);
+  const [transferTarget, setTransferTarget] = useState<Collaborator | null>(null);
   const [suggestions, setSuggestions] = useState<Array<{ id: string; username: string; email: string }>>([]);
   const [searchingUsers, setSearchingUsers] = useState(false);
   const [showSuggestions, setShowSuggestions] = useState(false);
@@ -103,6 +104,27 @@ export function ShareModal({ board, onClose, onUpdated }: ShareModalProps) {
       setRemovingCollab(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to remove collaborator");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTransferConfirm = async () => {
+    if (!transferTarget) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const updated = await api.transferOwnership(board.id, transferTarget.user_id);
+      onUpdated({
+        owner_id: updated.owner_id,
+        owner_username: updated.owner_username,
+        role: updated.role,
+        collaborators: updated.collaborators,
+      });
+      setTransferTarget(null);
+    } catch (err) {
+      setTransferTarget(null);
+      setError(err instanceof Error ? err.message : "Failed to transfer ownership");
     } finally {
       setBusy(false);
     }
@@ -221,13 +243,24 @@ export function ShareModal({ board, onClose, onUpdated }: ShareModalProps) {
                       {c.role}
                     </span>
                     {board.role === "owner" && (
-                      <button
-                        onClick={() => setRemovingCollab(c)}
-                        className="text-slate-400 hover:text-red-600 p-1"
-                        title="Remove collaborator"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      <>
+                        <button
+                          onClick={() => setTransferTarget(c)}
+                          aria-label={`Transfer ownership to ${c.username}`}
+                          className="text-slate-400 hover:text-amber-600 p-1"
+                          title="Transfer ownership"
+                        >
+                          <Crown className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          onClick={() => setRemovingCollab(c)}
+                          aria-label={`Remove ${c.username}`}
+                          className="text-slate-400 hover:text-red-600 p-1"
+                          title="Remove collaborator"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
@@ -289,6 +322,18 @@ export function ShareModal({ board, onClose, onUpdated }: ShareModalProps) {
           busy={busy}
           onConfirm={handleRemoveConfirm}
           onCancel={() => setRemovingCollab(null)}
+        />
+      )}
+
+      {transferTarget && (
+        <ConfirmModal
+          title="Transfer Ownership"
+          message={`Transfer ownership of "${board.name}" to ${transferTarget.username}? You will become an editor.`}
+          confirmLabel="Transfer"
+          variant="primary"
+          busy={busy}
+          onConfirm={handleTransferConfirm}
+          onCancel={() => setTransferTarget(null)}
         />
       )}
     </div>

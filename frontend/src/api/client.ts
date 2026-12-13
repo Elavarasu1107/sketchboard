@@ -113,6 +113,12 @@ export const api = {
       method: "DELETE",
     }),
 
+  transferOwnership: (boardId: string, new_owner_id: string) =>
+    request<BoardDetail>(`/api/boards/${boardId}/transfer-ownership`, {
+      method: "POST",
+      body: JSON.stringify({ new_owner_id }),
+    }),
+
   importElements: (boardId: string, elements: BoardElement[], shareToken?: string | null) => {
     const qs = shareToken ? `?share_token=${encodeURIComponent(shareToken)}` : "";
     return request<BoardElement[]>(`/api/boards/${boardId}/import${qs}`, {
