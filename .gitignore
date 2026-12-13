@@ -1,5 +1,24 @@
-venv/
-.idea/
-__pycache__
-*.log
+# Python / Poetry
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+.pytest_cache/
+*.db
+*.sqlite3
+
+# Node / Vite
+node_modules/
+dist/
+.vite/
+
+# Env files
 .env
+.env.local
+backend/.env
+frontend/.env
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/

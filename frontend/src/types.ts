@@ -1,0 +1,86 @@
+export type ToolType =
+  | "select"
+  | "hand"
+  | "pen"
+  | "rect"
+  | "ellipse"
+  | "line"
+  | "arrow"
+  | "text"
+  | "sticky";
+
+export type ElementType = "pen" | "rect" | "ellipse" | "line" | "arrow" | "text" | "sticky";
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export interface ElementData {
+  stroke?: string;
+  fill?: string;
+  strokeWidth?: number;
+  opacity?: number;
+  points?: Point[];
+  text?: string;
+  fontSize?: number;
+}
+
+export interface BoardElement {
+  id: string;
+  type: ElementType;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  data: ElementData;
+  z_index: number;
+  is_deleted?: boolean;
+}
+
+export interface User {
+  id: string;
+  username: string;
+  email: string;
+  created_at: string;
+}
+
+export interface Collaborator {
+  user_id: string;
+  username: string;
+  email: string;
+  role: "viewer" | "editor";
+}
+
+export interface Board {
+  id: string;
+  name: string;
+  owner_id: string;
+  owner_username: string;
+  share_token: string;
+  public_access: "none" | "viewer" | "editor";
+  role: "owner" | "editor" | "viewer";
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BoardDetail extends Board {
+  elements: BoardElement[];
+  collaborators: Collaborator[];
+}
+
+export interface PresenceUser {
+  client_id: string;
+  username: string;
+  role: string;
+  color: string;
+}
+
+export interface RemoteCursor {
+  client_id: string;
+  username: string;
+  color: string;
+  x: number;
+  y: number;
+  lastSeen: number;
+}
