@@ -1,6 +1,12 @@
+import asyncio
+import time
+
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+import app.database as db_mod
+import app.ws.manager as ws_mod
 from app.config import settings
 from app.main import app
 
@@ -10,16 +16,15 @@ def temp_db(tmp_path, monkeypatch):
     db_path = tmp_path / "test_whiteboard.db"
     test_url = f"sqlite+aiosqlite:///{db_path}"
     monkeypatch.setattr(settings, "DATABASE_URL", test_url)
-
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-    import app.database as db_mod
-    import app.ws.manager as ws_mod
+    monkeypatch.setattr(settings, "REDIS_ENABLED", False)
 
     engine = create_async_engine(test_url, echo=False)
     session_maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     monkeypatch.setattr(db_mod, "engine", engine)
     monkeypatch.setattr(db_mod, "AsyncSessionLocal", session_maker)
     monkeypatch.setattr(ws_mod, "AsyncSessionLocal", session_maker)
+    yield
+    asyncio.run(engine.dispose())
 
 
 def register_user(client: TestClient, username: str, email: str, password: str = "secret123"):
@@ -47,6 +52,80 @@ def test_auth_flow():
         )
         assert login_res.status_code == 200
         assert "access_token" in login_res.json()
+
+
+def test_user_search_requires_three_chars():
+    with TestClient(app) as client:
+        alice = register_user(client, "alice", "alice@example.com")
+        register_user(client, "bobby", "bobby@example.com")
+        headers = {"Authorization": f"Bearer {alice['access_token']}"}
+
+        # Fewer than 3 chars returns empty list
+        short_res = client.get("/api/auth/users/search?q=bo", headers=headers)
+        assert short_res.status_code == 200
+        assert short_res.json() == []
+
+        # 3+ chars returns matching users excluding self
+        match_res = client.get("/api/auth/users/search?q=bob", headers=headers)
+        assert match_res.status_code == 200
+        users = match_res.json()
+        assert len(users) == 1
+        assert users[0]["username"] == "bobby"
+
+        # Searching self returns empty
+        self_res = client.get("/api/auth/users/search?q=ali", headers=headers)
+        assert self_res.status_code == 200
+        assert self_res.json() == []
+
+
+def test_account_profile_password_and_delete():
+    with TestClient(app) as client:
+        alice = register_user(client, "alice", "alice@example.com")
+        register_user(client, "bob", "bob@example.com")
+        headers = {"Authorization": f"Bearer {alice['access_token']}"}
+
+        # Update username & email
+        upd = client.patch(
+            "/api/auth/me",
+            json={"username": "alice2", "email": "alice2@example.com"},
+            headers=headers,
+        )
+        assert upd.status_code == 200
+        assert upd.json()["username"] == "alice2"
+        assert upd.json()["email"] == "alice2@example.com"
+
+        # Username conflict returns 409
+        conflict = client.patch("/api/auth/me", json={"username": "bob"}, headers=headers)
+        assert conflict.status_code == 409
+
+        # Wrong current password rejected
+        bad_pw = client.post(
+            "/api/auth/change-password",
+            json={"current_password": "wrong", "new_password": "newsecret123"},
+            headers=headers,
+        )
+        assert bad_pw.status_code == 401
+
+        # Valid password change succeeds and allows login
+        ok_pw = client.post(
+            "/api/auth/change-password",
+            json={"current_password": "secret123", "new_password": "newsecret123"},
+            headers=headers,
+        )
+        assert ok_pw.status_code == 200
+        login_new = client.post(
+            "/api/auth/login",
+            json={"username": "alice2", "password": "newsecret123"},
+        )
+        assert login_new.status_code == 200
+
+        # Delete account requires correct password
+        bad_del = client.request("DELETE", "/api/auth/me", json={"password": "wrong"}, headers=headers)
+        assert bad_del.status_code == 401
+
+        ok_del = client.request("DELETE", "/api/auth/me", json={"password": "newsecret123"}, headers=headers)
+        assert ok_del.status_code == 204
+        assert client.get("/api/auth/me", headers=headers).status_code == 401
 
 
 def test_board_crud_and_collaborator_roles():
@@ -159,7 +238,40 @@ def test_websocket_sync_and_viewer_restriction():
                 err = ws_bob.receive_json()
                 assert err["type"] == "error"
 
+        # Allow debounced WS write / disconnect flush to commit
+        time.sleep(0.35)
+
         # Verify persisted element via REST
         detail = client.get(f"/api/boards/{board_id}", headers=alice_headers).json()
         assert len(detail["elements"]) == 1
         assert detail["elements"][0]["id"] == "rect-1"
+
+
+def test_import_same_element_id_across_boards_and_ws_validation():
+    with TestClient(app) as client:
+        alice = register_user(client, "alice", "alice@example.com")
+        alice_headers = {"Authorization": f"Bearer {alice['access_token']}"}
+
+        b1 = client.post("/api/boards", json={"name": "Board 1"}, headers=alice_headers).json()["id"]
+        b2 = client.post("/api/boards", json={"name": "Board 2"}, headers=alice_headers).json()["id"]
+
+        shared_el = [{"id": "shared-el-1", "type": "rect", "x": 5, "y": 5, "width": 20, "height": 20}]
+        assert client.post(f"/api/boards/{b1}/import", json=shared_el, headers=alice_headers).status_code == 200
+        assert client.post(f"/api/boards/{b2}/import", json=shared_el, headers=alice_headers).status_code == 200
+
+        with client.websocket_connect(
+            f"/ws/boards/{b1}?token={alice['access_token']}&client_id=c1"
+        ) as ws:
+            _ = ws.receive_json()  # presence
+            # Invalid payload returns error without dropping connection
+            ws.send_json({"type": "element_upsert", "element": {"id": "bad-el"}})
+            err = ws.receive_json()
+            assert err["type"] == "error"
+            assert err["detail"] == "Invalid element payload"
+
+            # Board clear still works on same connection
+            ws.send_json({"type": "board_clear"})
+            time.sleep(0.1)
+
+        detail = client.get(f"/api/boards/{b1}", headers=alice_headers).json()
+        assert detail["elements"] == []

@@ -1,13 +1,13 @@
 export type ToolType =
   | "select"
-  | "hand"
   | "pen"
   | "rect"
   | "ellipse"
   | "line"
   | "arrow"
   | "text"
-  | "sticky";
+  | "sticky"
+  | "eraser";
 
 export type ElementType = "pen" | "rect" | "ellipse" | "line" | "arrow" | "text" | "sticky";
 

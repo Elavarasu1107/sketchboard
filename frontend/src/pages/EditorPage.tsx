@@ -3,12 +3,19 @@ import {
   ArrowLeft,
   ArrowUpRight,
   Circle,
+  Copy,
+  Crown,
   Download,
   Eraser,
-  Hand,
+  Eye,
+  FileCode,
+  FileJson,
+  HelpCircle,
+  Image as ImageIcon,
   Minus,
   MousePointer2,
   Pen,
+  Pencil,
   Plus,
   Redo2,
   Share2,
@@ -18,10 +25,14 @@ import {
   Type,
   Undo2,
   Upload,
+  Wifi,
+  WifiOff,
 } from "lucide-react";
 import { api, buildWsUrl } from "../api/client";
 import { exportJSON, exportPNG, exportSVG } from "../canvas/export";
 import { drawElement, drawGrid, drawRemoteCursors, hitTest } from "../canvas/renderer";
+import { ConfirmModal } from "../components/ConfirmModal";
+import { PromptModal } from "../components/PromptModal";
 import { ShareModal } from "../components/ShareModal";
 import { useBoardStore } from "../store/useBoardStore";
 import type { BoardDetail, BoardElement, ElementType, ToolType } from "../types";
@@ -32,12 +43,25 @@ interface EditorPageProps {
   onBack: () => void;
 }
 
-const STROKE_COLORS = ["#1e293b", "#ef4444", "#3b82f6", "#10b981", "#f59e0b", "#8b5cf6"];
-const FILL_COLORS = ["transparent", "#fef08a", "#bfdbfe", "#bbf7d0", "#fecaca", "#e9d5ff"];
+const STROKE_COLORS = [
+  { value: "#1e293b", label: "Slate" },
+  { value: "#ef4444", label: "Red" },
+  { value: "#3b82f6", label: "Blue" },
+  { value: "#10b981", label: "Emerald" },
+  { value: "#f59e0b", label: "Amber" },
+  { value: "#8b5cf6", label: "Violet" },
+];
+const FILL_COLORS = [
+  { value: "transparent", label: "No fill" },
+  { value: "#fef08a", label: "Yellow" },
+  { value: "#bfdbfe", label: "Blue" },
+  { value: "#bbf7d0", label: "Green" },
+  { value: "#fecaca", label: "Red" },
+  { value: "#e9d5ff", label: "Purple" },
+];
 
 const TOOLS: { id: ToolType; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: "select", label: "Select (V)", icon: MousePointer2 },
-  { id: "hand", label: "Pan (H / Space)", icon: Hand },
   { id: "pen", label: "Pen (P)", icon: Pen },
   { id: "rect", label: "Rectangle (R)", icon: Square },
   { id: "ellipse", label: "Ellipse (O)", icon: Circle },
@@ -45,6 +69,7 @@ const TOOLS: { id: ToolType; label: string; icon: React.ComponentType<{ classNam
   { id: "arrow", label: "Arrow (A)", icon: ArrowUpRight },
   { id: "text", label: "Text (T)", icon: Type },
   { id: "sticky", label: "Sticky Note (S)", icon: StickyNote },
+  { id: "eraser", label: "Eraser (E)", icon: Eraser },
 ];
 
 export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
@@ -52,6 +77,16 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
   const [error, setError] = useState<string | null>(null);
   const [showShare, setShowShare] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [wsStatus, setWsStatus] = useState<"connecting" | "connected" | "reconnecting">("connecting");
+  const [spacePanning, setSpacePanning] = useState(false);
+  const [rightPanning, setRightPanning] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [showRenameModal, setShowRenameModal] = useState(false);
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [alertMessage, setAlertMessage] = useState<{ title: string; message: string } | null>(null);
   const [editingText, setEditingText] = useState<{
     id: string;
     x: number;
@@ -61,11 +96,15 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
   } | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const clientIdRef = useRef<string>(crypto.randomUUID());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isPanningRef = useRef(false);
+  const isErasingRef = useRef(false);
+  const eraseSnapshotRef = useRef<BoardElement[] | null>(null);
   const spaceDownRef = useRef(false);
   const panStartRef = useRef({ x: 0, y: 0, camX: 0, camY: 0 });
 
@@ -89,7 +128,6 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     opacity,
     camera,
     presence,
-    cursors,
     undoStack,
     redoStack,
     setElements,
@@ -102,6 +140,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     setStrokeColor,
     setFillColor,
     setStrokeWidth,
+    setOpacity,
     setCamera,
     setPresence,
     updateCursor,
@@ -118,37 +157,75 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     }
   }, []);
 
-  // Load board & connect WebSocket
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 2500);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  // Close Export dropdown on outside click
+  useEffect(() => {
+    if (!showExportMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setShowExportMenu(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => window.removeEventListener("pointerdown", onPointerDown);
+  }, [showExportMenu]);
+
+  // Load board & connect WebSocket with auto-reconnect
   useEffect(() => {
     reset();
     let cancelled = false;
+    let reconnectTimer: number | undefined;
 
+    const connectWs = () => {
+      if (cancelled) return;
+      const ws = new WebSocket(buildWsUrl(boardId, clientIdRef.current, shareToken));
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (!cancelled) setWsStatus("connected");
+      };
+
+      ws.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "presence") {
+          setPresence(msg.users);
+        } else if (msg.type === "cursor") {
+          updateCursor(msg);
+        } else if (msg.type === "element_upsert") {
+          useBoardStore.getState().upsertElement(msg.element, false);
+        } else if (msg.type === "element_delete") {
+          for (const id of msg.ids || []) {
+            useBoardStore.getState().deleteElement(id, false);
+          }
+        } else if (msg.type === "board_clear") {
+          useBoardStore.getState().clearBoard(false);
+        }
+      };
+
+      ws.onclose = () => {
+        if (cancelled) return;
+        setWsStatus("reconnecting");
+        reconnectTimer = window.setTimeout(connectWs, 2000);
+      };
+    };
+
+    setWsStatus("connecting");
     api
       .getBoard(boardId, shareToken)
       .then((detail) => {
         if (cancelled) return;
         setBoard(detail);
         setElements(detail.elements);
-
-        const ws = new WebSocket(buildWsUrl(boardId, clientIdRef.current, shareToken));
-        wsRef.current = ws;
-
-        ws.onmessage = (ev) => {
-          const msg = JSON.parse(ev.data);
-          if (msg.type === "presence") {
-            setPresence(msg.users);
-          } else if (msg.type === "cursor") {
-            updateCursor(msg);
-          } else if (msg.type === "element_upsert") {
-            useBoardStore.getState().upsertElement(msg.element, false);
-          } else if (msg.type === "element_delete") {
-            for (const id of msg.ids || []) {
-              useBoardStore.getState().deleteElement(id, false);
-            }
-          } else if (msg.type === "board_clear") {
-            useBoardStore.getState().clearBoard(false);
-          }
-        };
+        connectWs();
       })
       .catch((err) => {
         if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load board");
@@ -156,6 +233,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
 
     return () => {
       cancelled = true;
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
       wsRef.current?.close();
       wsRef.current = null;
     };
@@ -177,14 +255,40 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     if (delta.deletes.length) sendWs({ type: "element_delete", ids: delta.deletes });
   }, [canEdit, redo, sendWs]);
 
+  const handleDuplicateSelected = useCallback(() => {
+    if (!canEdit || !selectedId) return;
+    const orig = elements.find((el) => el.id === selectedId);
+    if (!orig) return;
+    const copy: BoardElement = {
+      ...orig,
+      id: crypto.randomUUID(),
+      x: orig.x + 20,
+      y: orig.y + 20,
+      z_index: elements.length + 1,
+      data: {
+        ...orig.data,
+        points: orig.data.points?.map((p) => ({ x: p.x + 20, y: p.y + 20 })),
+      },
+    };
+    upsertElement(copy, true);
+    sendWs({ type: "element_upsert", element: copy });
+    setSelectedId(copy.id);
+    showToast("Duplicated element");
+  }, [canEdit, selectedId, elements, upsertElement, sendWs, setSelectedId, showToast]);
+
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (editingText) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
 
-      if (e.code === "Space") {
+      if (e.key === "Escape") {
+        setSelectedId(null);
+        setShowShortcuts(false);
+        setShowExportMenu(false);
+      } else if (e.code === "Space") {
         spaceDownRef.current = true;
+        setSpacePanning(true);
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
         if (e.shiftKey) handleRedo();
@@ -192,13 +296,48 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "y") {
         e.preventDefault();
         handleRedo();
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d") {
+        e.preventDefault();
+        handleDuplicateSelected();
+      } else if ((e.metaKey || e.ctrlKey) && (e.key === "=" || e.key === "+")) {
+        e.preventDefault();
+        setCamera((c) => ({ ...c, zoom: Math.min(4, Number((c.zoom + 0.1).toFixed(2))) }));
+      } else if ((e.metaKey || e.ctrlKey) && e.key === "-") {
+        e.preventDefault();
+        setCamera((c) => ({ ...c, zoom: Math.max(0.2, Number((c.zoom - 0.1).toFixed(2))) }));
+      } else if ((e.metaKey || e.ctrlKey) && e.key === "0") {
+        e.preventDefault();
+        setCamera({ x: 0, y: 0, zoom: 1 });
       } else if ((e.key === "Delete" || e.key === "Backspace") && selectedId && canEdit) {
         deleteElement(selectedId, true);
         sendWs({ type: "element_delete", ids: [selectedId] });
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        const keyMap: Record<string, ToolType> = {
+          v: "select",
+          p: "pen",
+          r: "rect",
+          o: "ellipse",
+          l: "line",
+          a: "arrow",
+          t: "text",
+          s: "sticky",
+          e: "eraser",
+        };
+        const mapped = keyMap[e.key.toLowerCase()];
+        if (mapped && (canEdit || mapped === "select")) {
+          setTool(mapped);
+        }
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === "Space") spaceDownRef.current = false;
+      if (e.key === "Escape") {
+        setSelectedId(null);
+        setShowShortcuts(false);
+        setShowExportMenu(false);
+      } else if (e.code === "Space") {
+        spaceDownRef.current = false;
+        setSpacePanning(false);
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
@@ -206,14 +345,37 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [editingText, selectedId, canEdit, deleteElement, sendWs, handleUndo, handleRedo]);
+  }, [editingText, selectedId, canEdit, deleteElement, sendWs, handleUndo, handleRedo, handleDuplicateSelected, setCamera, setSelectedId, setTool]);
 
-  // Render loop
+  // Clear selection when switching away from Select tool
+  useEffect(() => {
+    if (tool !== "select") {
+      setSelectedId(null);
+    }
+  }, [tool, setSelectedId]);
+
+  // Focus inline text/sticky textarea reliably and place caret at end
+  useEffect(() => {
+    if (!editingText) return;
+    const raf = requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        const len = el.value.length;
+        el.setSelectionRange(len, len);
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [editingText?.id]);
+
+  // Render loop (reads store state directly to avoid restarting RAF on cursor/element updates)
   useEffect(() => {
     let rafId = 0;
     const render = () => {
       const canvas = canvasRef.current;
       if (canvas) {
+        const { elements: curElements, selectedId: curSelectedId, camera: curCamera, cursors: curCursors } =
+          useBoardStore.getState();
         const dpr = window.devicePixelRatio || 1;
         const rect = canvas.getBoundingClientRect();
         if (canvas.width !== Math.floor(rect.width * dpr) || canvas.height !== Math.floor(rect.height * dpr)) {
@@ -227,21 +389,21 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
           ctx.fillStyle = "#f8fafc";
           ctx.fillRect(0, 0, rect.width, rect.height);
 
-          drawGrid(ctx, rect.width, rect.height, camera);
+          drawGrid(ctx, rect.width, rect.height, curCamera);
 
           ctx.save();
-          ctx.scale(camera.zoom, camera.zoom);
-          ctx.translate(camera.x, camera.y);
+          ctx.scale(curCamera.zoom, curCamera.zoom);
+          ctx.translate(curCamera.x, curCamera.y);
 
-          for (const el of elements) {
-            drawElement(ctx, el, el.id === selectedId);
+          for (const el of curElements) {
+            drawElement(ctx, el, el.id === curSelectedId);
           }
           if (drawingElRef.current) {
             drawElement(ctx, drawingElRef.current, false);
           }
           ctx.restore();
 
-          drawRemoteCursors(ctx, cursors, camera);
+          drawRemoteCursors(ctx, curCursors, curCamera);
           ctx.restore();
         }
       }
@@ -249,12 +411,65 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     };
     rafId = requestAnimationFrame(render);
     return () => cancelAnimationFrame(rafId);
-  }, [elements, selectedId, camera, cursors]);
+  }, []);
 
   const screenToWorld = (sx: number, sy: number) => ({
     x: sx / camera.zoom - camera.x,
     y: sy / camera.zoom - camera.y,
   });
+
+  const eraseAt = (wx: number, wy: number) => {
+    const radius = 10 / camera.zoom;
+    let current = useBoardStore.getState().elements;
+    let changed = false;
+
+    for (let guard = 0; guard < 20; guard++) {
+      const hit = hitTest(current, wx, wy, radius);
+      if (!hit) break;
+      changed = true;
+
+      if (hit.type === "pen" && hit.data.points && hit.data.points.length > 0) {
+        const threshold = radius + (hit.data.strokeWidth || 2) / 2;
+        const runs: Array<Array<{ x: number; y: number }>> = [];
+        let activeRun: Array<{ x: number; y: number }> = [];
+
+        for (const p of hit.data.points) {
+          if (Math.hypot(p.x - wx, p.y - wy) > threshold) {
+            activeRun.push(p);
+          } else {
+            if (activeRun.length >= 2) runs.push(activeRun);
+            activeRun = [];
+          }
+        }
+        if (activeRun.length >= 2 || (hit.data.points.length === 1 && activeRun.length === 1)) {
+          runs.push(activeRun);
+        }
+
+        const idx = current.findIndex((el) => el.id === hit.id);
+        if (runs.length === 0) {
+          current = current.filter((el) => el.id !== hit.id);
+        } else {
+          const replacements: BoardElement[] = runs.map((pts, rIdx) => ({
+            ...hit,
+            id: rIdx === 0 ? hit.id : crypto.randomUUID(),
+            x: pts[0].x,
+            y: pts[0].y,
+            data: { ...hit.data, points: pts },
+          }));
+          current = [...current.slice(0, idx), ...replacements, ...current.slice(idx + 1)];
+        }
+      } else {
+        current = current.filter((el) => el.id !== hit.id);
+      }
+    }
+
+    if (changed) {
+      setElements(current);
+      if (selectedId && !current.some((el) => el.id === selectedId)) {
+        setSelectedId(null);
+      }
+    }
+  };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -262,18 +477,30 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     const sy = e.clientY - rect.top;
     const world = screenToWorld(sx, sy);
 
-    if (e.button === 1 || tool === "hand" || spaceDownRef.current) {
+    if (e.button === 2 || e.button === 1 || spaceDownRef.current) {
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
       isPanningRef.current = true;
+      if (e.button === 2) setRightPanning(true);
       panStartRef.current = { x: sx, y: sy, camX: camera.x, camY: camera.y };
       return;
     }
 
-    if (!canEdit) return;
+    if (e.button !== 0 || !canEdit) return;
+
+    if (tool === "eraser") {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      isErasingRef.current = true;
+      eraseSnapshotRef.current = useBoardStore.getState().elements;
+      eraseAt(world.x, world.y);
+      return;
+    }
 
     if (tool === "select") {
       const hit = hitTest(elements, world.x, world.y);
       setSelectedId(hit ? hit.id : null);
       if (hit) {
+        e.currentTarget.setPointerCapture(e.pointerId);
         draggingRef.current = {
           id: hit.id,
           startX: world.x,
@@ -286,6 +513,22 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     }
 
     if (tool === "text" || tool === "sticky") {
+      e.preventDefault();
+      if (editingText) {
+        commitTextEdit();
+        return;
+      }
+      const hit = hitTest(elements, world.x, world.y);
+      if (hit && hit.type === tool) {
+        setEditingText({
+          id: hit.id,
+          x: hit.x,
+          y: hit.y,
+          value: hit.data.text || "",
+          isSticky: hit.type === "sticky",
+        });
+        return;
+      }
       const id = crypto.randomUUID();
       setEditingText({
         id,
@@ -313,6 +556,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
         points: tool === "pen" ? [{ x: world.x, y: world.y }] : undefined,
       },
     };
+    e.currentTarget.setPointerCapture(e.pointerId);
     drawingElRef.current = newEl;
   };
 
@@ -332,6 +576,11 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
       const dx = (sx - panStartRef.current.x) / camera.zoom;
       const dy = (sy - panStartRef.current.y) / camera.zoom;
       setCamera((c) => ({ ...c, x: panStartRef.current.camX + dx, y: panStartRef.current.camY + dy }));
+      return;
+    }
+
+    if (isErasingRef.current) {
+      eraseAt(world.x, world.y);
       return;
     }
 
@@ -367,8 +616,31 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
   };
 
   const handlePointerUp = () => {
+    if (isErasingRef.current) {
+      isErasingRef.current = false;
+      const prev = eraseSnapshotRef.current;
+      eraseSnapshotRef.current = null;
+      if (prev) {
+        const current = useBoardStore.getState().elements;
+        const prevMap = new Map(prev.map((e) => [e.id, e]));
+        const currMap = new Map(current.map((e) => [e.id, e]));
+        const deletedIds = prev.filter((e) => !currMap.has(e.id)).map((e) => e.id);
+        const upserted = current.filter((e) => {
+          const old = prevMap.get(e.id);
+          return !old || JSON.stringify(old) !== JSON.stringify(e);
+        });
+        if (deletedIds.length > 0 || upserted.length > 0) {
+          commitSnapshot(prev, current);
+          if (deletedIds.length > 0) sendWs({ type: "element_delete", ids: deletedIds });
+          for (const el of upserted) sendWs({ type: "element_upsert", element: el });
+        }
+      }
+      return;
+    }
+
     if (isPanningRef.current) {
       isPanningRef.current = false;
+      setRightPanning(false);
       return;
     }
 
@@ -387,19 +659,32 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     const active = drawingElRef.current;
     if (active) {
       drawingElRef.current = null;
-      upsertElement(active, true);
-      sendWs({ type: "element_upsert", element: active });
+      const isTinyShape =
+        active.type !== "pen" && Math.abs(active.width) < 3 && Math.abs(active.height) < 3;
+      if (!isTinyShape) {
+        upsertElement(active, true);
+        sendWs({ type: "element_upsert", element: active });
+      }
     }
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
+      const rect = e.currentTarget.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
       const factor = e.deltaY < 0 ? 1.1 : 0.9;
-      setCamera((c) => ({
-        ...c,
-        zoom: Math.min(4, Math.max(0.2, Number((c.zoom * factor).toFixed(2)))),
-      }));
+      setCamera((c) => {
+        const nextZoom = Math.min(4, Math.max(0.2, Number((c.zoom * factor).toFixed(2))));
+        const wx = sx / c.zoom - c.x;
+        const wy = sy / c.zoom - c.y;
+        return {
+          zoom: nextZoom,
+          x: sx / nextZoom - wx,
+          y: sy / nextZoom - wy,
+        };
+      });
     } else {
       setCamera((c) => ({
         ...c,
@@ -412,29 +697,42 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
   const commitTextEdit = () => {
     if (!editingText) return;
     const text = editingText.value.trim();
+    const existing = elements.find((item) => item.id === editingText.id);
     if (text) {
-      const el: BoardElement = {
-        id: editingText.id,
-        type: editingText.isSticky ? "sticky" : "text",
-        x: editingText.x,
-        y: editingText.y,
-        width: editingText.isSticky ? 160 : 120,
-        height: editingText.isSticky ? 140 : 32,
-        z_index: elements.length + 1,
-        data: {
-          stroke: strokeColor,
-          fill: editingText.isSticky
-            ? fillColor !== "transparent"
-              ? fillColor
-              : "#fef08a"
-            : "transparent",
-          text,
-          fontSize: 20,
-          opacity,
-        },
-      };
+      const el: BoardElement = existing
+        ? {
+            ...existing,
+            data: {
+              ...existing.data,
+              text,
+            },
+          }
+        : {
+            id: editingText.id,
+            type: editingText.isSticky ? "sticky" : "text",
+            x: editingText.x,
+            y: editingText.y,
+            width: editingText.isSticky ? 160 : 120,
+            height: editingText.isSticky ? 140 : 32,
+            z_index: elements.length + 1,
+            data: {
+              stroke: strokeColor,
+              fill: editingText.isSticky
+                ? fillColor !== "transparent"
+                  ? fillColor
+                  : "#fef08a"
+                : "transparent",
+              text,
+              fontSize: 20,
+              opacity,
+            },
+          };
       upsertElement(el, true);
       sendWs({ type: "element_upsert", element: el });
+      if (!existing) {
+        setSelectedId(el.id);
+        setTool("select");
+      }
     }
     setEditingText(null);
   };
@@ -449,8 +747,12 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
       for (const el of saved) {
         sendWs({ type: "element_upsert", element: el });
       }
+      showToast(`Imported ${saved.length} element${saved.length === 1 ? "" : "s"}`);
     } catch {
-      alert("Invalid JSON board file");
+      setAlertMessage({
+        title: "Invalid JSON File",
+        message: "The selected file could not be imported. Please choose a valid JSON board export.",
+      });
     } finally {
       e.target.value = "";
     }
@@ -473,39 +775,92 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     );
   }
 
+  if (!board) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50 p-6">
+        <div className="flex flex-col items-center gap-3">
+          <div className="h-8 w-8 rounded-full border-2 border-indigo-600 border-t-transparent animate-spin" />
+          <p className="text-sm font-medium text-slate-500">Loading board...</p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="relative h-screen w-screen overflow-hidden select-none bg-slate-50">
       {/* Top Floating Bar */}
-      <header className="absolute top-3 left-3 right-3 z-20 flex items-center justify-between pointer-events-none">
-        <div className="pointer-events-auto flex items-center gap-2 rounded-2xl bg-white/95 backdrop-blur-md border border-slate-200/80 px-3 py-2 shadow-sm">
+      <header className="absolute top-2.5 left-2.5 right-2.5 z-30 flex items-center justify-between pointer-events-none">
+        <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200/80 px-2.5 py-1 shadow-sm">
           <button
             onClick={onBack}
-            className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100"
+            className="rounded-lg p-1 text-slate-600 hover:bg-slate-100"
             title="Back to Dashboard"
           >
-            <ArrowLeft className="h-4 w-4" />
+            <ArrowLeft className="h-3.5 w-3.5" />
           </button>
-          <span className="font-semibold text-sm text-slate-900 px-1">
-            {board?.name || "Loading..."}
-          </span>
+          {board?.role === "owner" ? (
+            <button
+              onClick={() => {
+                setRenameError(null);
+                setShowRenameModal(true);
+              }}
+              title="Rename board"
+              className="group inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-xs font-semibold text-slate-900 hover:bg-slate-100 transition"
+            >
+              <span>{board.name}</span>
+              <Pencil className="h-3 w-3 text-slate-400 group-hover:text-indigo-600 transition" />
+            </button>
+          ) : (
+            <span className="font-semibold text-xs text-slate-900 px-1">
+              {board?.name || "Loading..."}
+            </span>
+          )}
           {board && (
-            <span className="text-[11px] font-medium capitalize bg-slate-100 text-slate-600 px-2 py-0.5 rounded-full">
+            <span className="inline-flex items-center gap-1 text-[10px] font-medium capitalize bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded-full">
+              {board.role === "owner" ? (
+                <Crown className="h-2.5 w-2.5 text-amber-500" />
+              ) : board.role === "editor" ? (
+                <Pencil className="h-2.5 w-2.5 text-indigo-500" />
+              ) : (
+                <Eye className="h-2.5 w-2.5 text-slate-500" />
+              )}
               {board.role}
             </span>
           )}
+          <span
+            title={
+              wsStatus === "connected"
+                ? "Real-time sync connected"
+                : wsStatus === "reconnecting"
+                  ? "Reconnecting to real-time sync..."
+                  : "Connecting..."
+            }
+            className={`inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded-full ${
+              wsStatus === "connected"
+                ? "bg-emerald-50 text-emerald-700"
+                : "bg-amber-50 text-amber-700"
+            }`}
+          >
+            {wsStatus === "connected" ? (
+              <Wifi className="h-2.5 w-2.5 text-emerald-600" />
+            ) : (
+              <WifiOff className="h-2.5 w-2.5 text-amber-600 animate-pulse" />
+            )}
+            {wsStatus === "connected" ? "Live" : wsStatus === "reconnecting" ? "Reconnecting" : "Connecting"}
+          </span>
         </div>
 
-        <div className="pointer-events-auto flex items-center gap-2 rounded-2xl bg-white/95 backdrop-blur-md border border-slate-200/80 px-3 py-1.5 shadow-sm">
+        <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200/80 px-2.5 py-1 shadow-sm">
           {/* Active Collaborators */}
-          <div className="flex -space-x-1.5 mr-1">
+          <div className="flex -space-x-1.5 mr-0.5">
             {presence.slice(0, 5).map((u) => (
               <div
                 key={u.client_id}
                 title={`${u.username} (${u.role})`}
                 style={{ backgroundColor: u.color }}
-                className="h-7 w-7 rounded-full border-2 border-white flex items-center justify-center text-[11px] font-bold text-white shadow-xs"
+                className="h-6 w-6 rounded-full border-2 border-white flex items-center justify-center text-[10px] font-bold text-white shadow-xs"
               >
-                {u.username[0]?.toUpperCase()}
+                {u.username.slice(0, 2).toUpperCase()}
               </div>
             ))}
           </div>
@@ -513,30 +868,31 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
           {board && (
             <button
               onClick={() => setShowShare(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-indigo-700"
             >
-              <Share2 className="h-3.5 w-3.5" />
+              <Share2 className="h-3 w-3" />
               Share
             </button>
           )}
 
-          <div className="relative">
+          <div ref={exportMenuRef} className="relative">
             <button
               onClick={() => setShowExportMenu((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
             >
-              <Download className="h-3.5 w-3.5" />
+              <Download className="h-3 w-3" />
               Export
             </button>
             {showExportMenu && (
-              <div className="absolute right-0 mt-2 w-40 rounded-xl bg-white border border-slate-200 shadow-lg py-1 z-30">
+              <div className="absolute right-0 mt-2 w-44 rounded-xl bg-white border border-slate-200 shadow-lg py-1 z-30">
                 <button
                   onClick={() => {
                     exportPNG(elements, board?.name || "board");
                     setShowExportMenu(false);
                   }}
-                  className="w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-slate-50"
+                  className="w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 flex items-center gap-2"
                 >
+                  <ImageIcon className="h-3.5 w-3.5 text-slate-400" />
                   Export as PNG
                 </button>
                 <button
@@ -544,8 +900,9 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
                     exportSVG(elements, board?.name || "board");
                     setShowExportMenu(false);
                   }}
-                  className="w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-slate-50"
+                  className="w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 flex items-center gap-2"
                 >
+                  <FileCode className="h-3.5 w-3.5 text-slate-400" />
                   Export as SVG
                 </button>
                 <button
@@ -553,8 +910,9 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
                     exportJSON(elements, board?.name || "board");
                     setShowExportMenu(false);
                   }}
-                  className="w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-slate-50"
+                  className="w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 flex items-center gap-2"
                 >
+                  <FileJson className="h-3.5 w-3.5 text-slate-400" />
                   Export as JSON
                 </button>
                 {canEdit && (
@@ -563,9 +921,9 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
                       fileInputRef.current?.click();
                       setShowExportMenu(false);
                     }}
-                    className="w-full text-left px-3 py-2 text-xs text-indigo-600 hover:bg-slate-50 flex items-center gap-1.5 border-t border-slate-100"
+                    className="w-full text-left px-3 py-2 text-xs text-indigo-600 hover:bg-slate-50 flex items-center gap-2 border-t border-slate-100"
                   >
-                    <Upload className="h-3 w-3" />
+                    <Upload className="h-3.5 w-3.5" />
                     Import JSON
                   </button>
                 )}
@@ -583,58 +941,53 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
       </header>
 
       {/* Main Toolbar */}
-      <div className="absolute top-16 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 rounded-2xl bg-white/95 backdrop-blur-md border border-slate-200/80 p-1.5 shadow-md">
+      <div className="absolute top-13 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100vw-1.25rem)] overflow-x-auto flex items-center gap-0.5 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200/80 p-1 shadow-md">
         {TOOLS.map((t) => {
           const Icon = t.icon;
           const active = tool === t.id;
-          const disabled = !canEdit && t.id !== "hand" && t.id !== "select";
+          const disabled = !canEdit && t.id !== "select";
           return (
             <button
               key={t.id}
               disabled={disabled}
               onClick={() => setTool(t.id)}
               title={t.label}
-              className={`rounded-xl p-2 transition ${
+              className={`rounded-lg p-1.5 transition shrink-0 ${
                 active
                   ? "bg-indigo-600 text-white shadow-xs"
                   : "text-slate-600 hover:bg-slate-100 disabled:opacity-30"
               }`}
             >
-              <Icon className="h-4 w-4" />
+              <Icon className="h-3.5 w-3.5" />
             </button>
           );
         })}
 
         {canEdit && (
           <>
-            <div className="h-5 w-px bg-slate-200 mx-1" />
+            <div className="h-4 w-px bg-slate-200 mx-0.5 shrink-0" />
             <button
               onClick={handleUndo}
               disabled={undoStack.length === 0}
               title="Undo (Ctrl+Z)"
-              className="rounded-xl p-2 text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+              className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-30 shrink-0"
             >
-              <Undo2 className="h-4 w-4" />
+              <Undo2 className="h-3.5 w-3.5" />
             </button>
             <button
               onClick={handleRedo}
               disabled={redoStack.length === 0}
               title="Redo (Ctrl+Y)"
-              className="rounded-xl p-2 text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+              className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-30 shrink-0"
             >
-              <Redo2 className="h-4 w-4" />
+              <Redo2 className="h-3.5 w-3.5" />
             </button>
             <button
-              onClick={() => {
-                if (confirm("Clear the entire board?")) {
-                  clearBoard(true);
-                  sendWs({ type: "board_clear" });
-                }
-              }}
+              onClick={() => setShowClearConfirm(true)}
               title="Clear Board"
-              className="rounded-xl p-2 text-slate-600 hover:bg-red-50 hover:text-red-600"
+              className="rounded-lg p-1.5 text-slate-600 hover:bg-red-50 hover:text-red-600 shrink-0"
             >
-              <Eraser className="h-4 w-4" />
+              <Trash2 className="h-3.5 w-3.5" />
             </button>
           </>
         )}
@@ -642,106 +995,233 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
 
       {/* Style Properties Bar */}
       {canEdit && (
-        <div className="absolute left-3 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-3 rounded-2xl bg-white/95 backdrop-blur-md border border-slate-200/80 p-2.5 shadow-sm">
-          <div className="space-y-1.5">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 text-center">
+        <div className="absolute left-2.5 top-16 max-h-[calc(100vh-6.5rem)] overflow-y-auto z-20 flex flex-col gap-2 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200/80 p-2 shadow-sm">
+          <div className="space-y-1">
+            <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
               Stroke
             </div>
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-2 gap-1">
               {STROKE_COLORS.map((c) => (
                 <button
-                  key={c}
-                  onClick={() => setStrokeColor(c)}
-                  style={{ backgroundColor: c }}
-                  className={`h-5 w-5 rounded-full border transition ${
-                    strokeColor === c ? "ring-2 ring-indigo-500 ring-offset-1" : "border-slate-200"
+                  key={c.value}
+                  aria-label={`Stroke color: ${c.label}`}
+                  title={c.label}
+                  onClick={() => {
+                    setStrokeColor(c.value);
+                    if (selectedId) {
+                      const target = elements.find((el) => el.id === selectedId);
+                      if (target) {
+                        const updated = { ...target, data: { ...target.data, stroke: c.value } };
+                        upsertElement(updated, true);
+                        sendWs({ type: "element_upsert", element: updated });
+                      }
+                    }
+                  }}
+                  style={{ backgroundColor: c.value }}
+                  className={`h-4 w-4 rounded-full border transition ${
+                    strokeColor === c.value ? "ring-2 ring-indigo-500 ring-offset-1" : "border-slate-200"
                   }`}
                 />
               ))}
             </div>
           </div>
 
-          <div className="space-y-1.5 border-t border-slate-100 pt-2">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 text-center">
+          <div className="space-y-1 border-t border-slate-100 pt-1.5">
+            <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
               Fill
             </div>
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-2 gap-1">
               {FILL_COLORS.map((c) => (
                 <button
-                  key={c}
-                  onClick={() => setFillColor(c)}
-                  style={{ backgroundColor: c === "transparent" ? "#ffffff" : c }}
-                  className={`h-5 w-5 rounded-full border transition ${
-                    fillColor === c ? "ring-2 ring-indigo-500 ring-offset-1" : "border-slate-300"
+                  key={c.value}
+                  aria-label={`Fill color: ${c.label}`}
+                  title={c.label}
+                  onClick={() => {
+                    setFillColor(c.value);
+                    if (selectedId) {
+                      const target = elements.find((el) => el.id === selectedId);
+                      if (target) {
+                        const updated = { ...target, data: { ...target.data, fill: c.value } };
+                        upsertElement(updated, true);
+                        sendWs({ type: "element_upsert", element: updated });
+                      }
+                    }
+                  }}
+                  style={{
+                    backgroundColor: c.value === "transparent" ? "#ffffff" : c.value,
+                    backgroundImage:
+                      c.value === "transparent"
+                        ? "linear-gradient(135deg, transparent 44%, #ef4444 45%, #ef4444 55%, transparent 56%)"
+                        : undefined,
+                  }}
+                  className={`h-4 w-4 rounded-full border transition ${
+                    fillColor === c.value ? "ring-2 ring-indigo-500 ring-offset-1" : "border-slate-300"
                   }`}
-                  title={c}
                 />
               ))}
             </div>
           </div>
 
-          <div className="space-y-1.5 border-t border-slate-100 pt-2">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 text-center">
+          <div className="space-y-1 border-t border-slate-100 pt-1.5">
+            <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
               Size
             </div>
-            <div className="flex flex-col gap-1">
+            <div className="flex flex-col gap-0.5">
               {[2, 4, 8].map((w) => (
                 <button
                   key={w}
-                  onClick={() => setStrokeWidth(w)}
-                  className={`h-6 rounded-lg flex items-center justify-center ${
+                  aria-label={`Stroke width ${w}px`}
+                  title={`${w}px`}
+                  onClick={() => {
+                    setStrokeWidth(w);
+                    if (selectedId) {
+                      const target = elements.find((el) => el.id === selectedId);
+                      if (target) {
+                        const updated = { ...target, data: { ...target.data, strokeWidth: w } };
+                        upsertElement(updated, true);
+                        sendWs({ type: "element_upsert", element: updated });
+                      }
+                    }
+                  }}
+                  className={`h-5 rounded-md flex items-center justify-center ${
                     strokeWidth === w ? "bg-indigo-50 text-indigo-600" : "hover:bg-slate-100"
                   }`}
                 >
                   <span
                     style={{ height: w, backgroundColor: strokeColor }}
-                    className="w-7 rounded-full block"
+                    className="w-6 rounded-full block"
                   />
                 </button>
               ))}
             </div>
           </div>
 
+          <div className="space-y-1 border-t border-slate-100 pt-1.5">
+            <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
+              Opacity
+            </div>
+            <div className="flex flex-col gap-0.5">
+              {[0.3, 0.65, 1].map((op) => (
+                <button
+                  key={op}
+                  aria-label={`Opacity ${Math.round(op * 100)}%`}
+                  onClick={() => {
+                    setOpacity(op);
+                    if (selectedId) {
+                      const target = elements.find((el) => el.id === selectedId);
+                      if (target) {
+                        const updated = { ...target, data: { ...target.data, opacity: op } };
+                        upsertElement(updated, true);
+                        sendWs({ type: "element_upsert", element: updated });
+                      }
+                    }
+                  }}
+                  className={`h-4.5 rounded-md text-[9px] font-medium ${
+                    opacity === op ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-100"
+                  }`}
+                >
+                  {Math.round(op * 100)}%
+                </button>
+              ))}
+            </div>
+          </div>
+
           {selectedId && (
-            <button
-              onClick={() => {
-                deleteElement(selectedId, true);
-                sendWs({ type: "element_delete", ids: [selectedId] });
-              }}
-              title="Delete Selected"
-              className="border-t border-slate-100 pt-2 flex items-center justify-center text-red-500 hover:text-red-700"
-            >
-              <Trash2 className="h-4 w-4" />
-            </button>
+            <div className="border-t border-slate-100 pt-1.5 flex flex-col gap-1 items-center">
+              <button
+                onClick={handleDuplicateSelected}
+                aria-label="Duplicate selected element"
+                title="Duplicate Selected (Ctrl+D)"
+                className="rounded-md p-1 text-slate-600 hover:bg-slate-100 hover:text-indigo-600"
+              >
+                <Copy className="h-3.5 w-3.5" />
+              </button>
+              <button
+                onClick={() => {
+                  deleteElement(selectedId, true);
+                  sendWs({ type: "element_delete", ids: [selectedId] });
+                }}
+                aria-label="Delete selected element"
+                title="Delete Selected (Del)"
+                className="rounded-md p-1 text-red-500 hover:bg-red-50 hover:text-red-700"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
           )}
         </div>
       )}
 
+      {/* Keyboard Shortcuts Help */}
+      <div className="absolute bottom-3 left-3 z-20">
+        <button
+          onClick={() => setShowShortcuts((v) => !v)}
+          aria-label="Keyboard Shortcuts"
+          title="Keyboard Shortcuts"
+          className="h-8 w-8 rounded-lg bg-white/95 backdrop-blur-md border border-slate-200/80 shadow-sm flex items-center justify-center text-slate-600 hover:bg-slate-100"
+        >
+          <HelpCircle className="h-3.5 w-3.5" />
+        </button>
+        {showShortcuts && (
+          <div className="absolute bottom-10 left-0 w-64 rounded-xl bg-white border border-slate-200 shadow-xl p-3.5 text-xs space-y-2">
+            <div className="font-semibold text-slate-900 pb-1 border-b border-slate-100">
+              Shortcuts
+            </div>
+            <div className="grid grid-cols-2 gap-y-1 text-slate-600">
+              <span>Select / Move</span><span className="text-right font-mono text-slate-800">V</span>
+              <span>Pan Canvas</span><span className="text-right font-mono text-slate-800">Right-Drag / Space</span>
+              <span>Pen / Rect / Oval</span><span className="text-right font-mono text-slate-800">P / R / O</span>
+              <span>Line / Arrow</span><span className="text-right font-mono text-slate-800">L / A</span>
+              <span>Text / Sticky</span><span className="text-right font-mono text-slate-800">T / S</span>
+              <span>Eraser</span><span className="text-right font-mono text-slate-800">E</span>
+              <span>Undo / Redo</span><span className="text-right font-mono text-slate-800">Ctrl+Z / Y</span>
+              <span>Duplicate</span><span className="text-right font-mono text-slate-800">Ctrl+D</span>
+              <span>Delete Selected</span><span className="text-right font-mono text-slate-800">Del</span>
+              <span>Zoom</span><span className="text-right font-mono text-slate-800">Ctrl + / - / 0</span>
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* Zoom Controls */}
-      <div className="absolute bottom-4 right-4 z-20 flex items-center gap-1 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200/80 px-2 py-1 shadow-sm">
+      <div className="absolute bottom-3 right-3 z-20 flex items-center gap-0.5 rounded-lg bg-white/95 backdrop-blur-md border border-slate-200/80 px-1.5 py-0.5 shadow-sm">
         <button
           onClick={() => setCamera((c) => ({ ...c, zoom: Math.max(0.2, Number((c.zoom - 0.1).toFixed(2))) }))}
-          className="p-1.5 text-slate-600 hover:bg-slate-100 rounded-lg"
+          aria-label="Zoom out"
+          title="Zoom Out"
+          className="p-1 text-slate-600 hover:bg-slate-100 rounded-md"
         >
-          <Minus className="h-3.5 w-3.5" />
+          <Minus className="h-3 w-3" />
         </button>
         <button
           onClick={() => setCamera({ x: 0, y: 0, zoom: 1 })}
-          className="px-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg py-1"
+          aria-label={`Reset zoom, currently ${Math.round(camera.zoom * 100)}%`}
+          title="Reset View (100%)"
+          className="px-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 rounded-md py-0.5"
         >
           {Math.round(camera.zoom * 100)}%
         </button>
         <button
           onClick={() => setCamera((c) => ({ ...c, zoom: Math.min(4, Number((c.zoom + 0.1).toFixed(2))) }))}
-          className="p-1.5 text-slate-600 hover:bg-slate-100 rounded-lg"
+          aria-label="Zoom in"
+          title="Zoom In"
+          className="p-1 text-slate-600 hover:bg-slate-100 rounded-md"
         >
-          <Plus className="h-3.5 w-3.5" />
+          <Plus className="h-3 w-3" />
         </button>
       </div>
+
+      {/* Toast Notification */}
+      {toast && (
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 rounded-xl bg-slate-900 text-white px-4 py-2 text-xs font-medium shadow-lg">
+          {toast}
+        </div>
+      )}
 
       {/* Inline Text / Sticky Input */}
       {editingText && (
         <textarea
+          ref={textareaRef}
           autoFocus
           value={editingText.value}
           onChange={(e) => setEditingText({ ...editingText, value: e.target.value })}
@@ -759,7 +1239,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
             top: (editingText.y + camera.y) * camera.zoom,
           }}
           placeholder={editingText.isSticky ? "Sticky note..." : "Type text..."}
-          className={`absolute z-30 min-w-[160px] min-h-[40px] rounded-lg border border-indigo-500 p-2 text-sm shadow-md focus:outline-none ${
+          className={`absolute z-30 select-text min-w-[160px] min-h-[40px] rounded-lg border border-indigo-500 p-2 text-sm shadow-md focus:outline-none ${
             editingText.isSticky ? "bg-yellow-200 text-slate-900" : "bg-white text-slate-900"
           }`}
         />
@@ -771,9 +1251,34 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onContextMenu={(e) => e.preventDefault()}
+        onDoubleClick={(e) => {
+          if (!canEdit) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          const world = screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
+          const hit = hitTest(elements, world.x, world.y);
+          if (hit && (hit.type === "text" || hit.type === "sticky")) {
+            setEditingText({
+              id: hit.id,
+              x: hit.x,
+              y: hit.y,
+              value: hit.data.text || "",
+              isSticky: hit.type === "sticky",
+            });
+          }
+        }}
         onWheel={handleWheel}
         className={`h-full w-full block touch-none ${
-          tool === "hand" ? "cursor-grab active:cursor-grabbing" : "cursor-crosshair"
+          rightPanning || spacePanning
+            ? "cursor-whiteboard-hand"
+            : tool === "select"
+              ? "cursor-whiteboard-select"
+              : tool === "eraser"
+                ? "cursor-whiteboard-eraser"
+                : tool === "text"
+                  ? "cursor-whiteboard-text"
+                  : "cursor-whiteboard-crosshair"
         }`}
       />
 
@@ -782,6 +1287,61 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
           board={board}
           onClose={() => setShowShare(false)}
           onUpdated={(partial) => setBoard((prev) => (prev ? { ...prev, ...partial } : prev))}
+        />
+      )}
+
+      {showRenameModal && board && (
+        <PromptModal
+          title="Rename Board"
+          label="Board name"
+          initialValue={board.name}
+          placeholder="Enter board name..."
+          confirmLabel="Rename"
+          busy={renameBusy}
+          error={renameError}
+          onSubmit={async (name) => {
+            setRenameBusy(true);
+            setRenameError(null);
+            try {
+              const updated = await api.updateBoard(board.id, { name });
+              setBoard((prev) => (prev ? { ...prev, name: updated.name } : prev));
+              setShowRenameModal(false);
+              showToast("Board renamed");
+            } catch (err) {
+              setRenameError(err instanceof Error ? err.message : "Failed to rename board");
+            } finally {
+              setRenameBusy(false);
+            }
+          }}
+          onCancel={() => setShowRenameModal(false)}
+        />
+      )}
+
+      {showClearConfirm && (
+        <ConfirmModal
+          title="Clear Board"
+          message="Are you sure you want to clear the entire board? All drawings on this canvas will be removed."
+          confirmLabel="Clear Board"
+          variant="danger"
+          onConfirm={() => {
+            clearBoard(true);
+            sendWs({ type: "board_clear" });
+            setShowClearConfirm(false);
+            showToast("Board cleared");
+          }}
+          onCancel={() => setShowClearConfirm(false)}
+        />
+      )}
+
+      {alertMessage && (
+        <ConfirmModal
+          title={alertMessage.title}
+          message={alertMessage.message}
+          confirmLabel="OK"
+          variant="primary"
+          hideCancel
+          onConfirm={() => setAlertMessage(null)}
+          onCancel={() => setAlertMessage(null)}
         />
       )}
     </div>

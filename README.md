@@ -18,6 +18,7 @@ A modern, real-time collaborative infinite-canvas whiteboard built with **FastAP
 ```bash
 cd backend
 poetry install
+poetry run alembic upgrade head
 poetry run uvicorn app.main:app --reload --port 8000
 ```
 

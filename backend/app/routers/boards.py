@@ -282,12 +282,21 @@ async def import_elements(
     if role not in (BoardRole.OWNER.value, BoardRole.EDITOR.value):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Edit permission required")
 
+    if not elements:
+        return []
+
+    element_ids = [item.id for item in elements]
+    existing_res = await db.execute(
+        select(BoardElement).where(
+            BoardElement.board_id == board_id,
+            BoardElement.id.in_(element_ids),
+        )
+    )
+    existing_by_id = {el.id: el for el in existing_res.scalars().all()}
+
     saved: list[BoardElement] = []
     for item in elements:
-        existing = await db.execute(
-            select(BoardElement).where(BoardElement.id == item.id, BoardElement.board_id == board_id)
-        )
-        el = existing.scalar_one_or_none()
+        el = existing_by_id.get(item.id)
         if el:
             el.type = item.type
             el.x = item.x
@@ -313,6 +322,7 @@ async def import_elements(
                 updated_by=current_user.id if current_user else None,
             )
             db.add(el)
+            existing_by_id[item.id] = el
         saved.append(el)
 
     await db.commit()

@@ -57,7 +57,7 @@ export function App() {
   if (checkingAuth) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 text-sm text-slate-500">
-        Loading Whiteboard...
+        Loading Sketchboard...
       </div>
     );
   }
@@ -85,6 +85,7 @@ export function App() {
       user={user}
       onOpenBoard={(id) => openBoard(id)}
       onLogout={handleLogout}
+      onUserUpdated={(updated) => setUser(updated)}
     />
   );
 }

@@ -26,6 +26,28 @@ class UserOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class UserSearchOut(BaseModel):
+    id: str
+    username: str
+    email: str
+
+    model_config = {"from_attributes": True}
+
+
+class UserUpdate(BaseModel):
+    username: str | None = Field(default=None, min_length=3, max_length=50, pattern=r"^[a-zA-Z0-9_.-]+$")
+    email: EmailStr | None = None
+
+
+class PasswordChange(BaseModel):
+    current_password: str
+    new_password: str = Field(min_length=6, max_length=128)
+
+
+class AccountDelete(BaseModel):
+    password: str
+
+
 class TokenOut(BaseModel):
     access_token: str
     token_type: str = "bearer"

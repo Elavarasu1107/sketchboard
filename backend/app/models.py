@@ -84,7 +84,7 @@ class BoardElement(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     board_id: Mapped[str] = mapped_column(
-        ForeignKey("boards.id", ondelete="CASCADE"), index=True, nullable=False
+        ForeignKey("boards.id", ondelete="CASCADE"), primary_key=True, index=True, nullable=False
     )
     type: Mapped[str] = mapped_column(String(30), nullable=False)
     x: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)

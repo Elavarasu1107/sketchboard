@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { PenTool } from "lucide-react";
+import { Eye, EyeOff, PenTool } from "lucide-react";
 import { api, setToken } from "../api/client";
 import type { User } from "../types";
 
@@ -12,6 +12,7 @@ export function AuthPage({ onAuth }: AuthPageProps) {
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -35,13 +36,13 @@ export function AuthPage({ onAuth }: AuthPageProps) {
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-50 via-indigo-50/40 to-slate-100 p-4">
-      <div className="w-full max-w-md rounded-2xl bg-white shadow-xl border border-slate-200/80 p-8">
-        <div className="flex items-center gap-3 mb-6">
-          <div className="h-10 w-10 rounded-xl bg-indigo-600 flex items-center justify-center text-white shadow-md shadow-indigo-200">
-            <PenTool className="h-5 w-5" />
+      <div className="w-full max-w-sm rounded-xl bg-white shadow-xl border border-slate-200/80 p-6">
+        <div className="flex items-center gap-2.5 mb-5">
+          <div className="h-9 w-9 rounded-lg bg-indigo-600 flex items-center justify-center text-white shadow-md shadow-indigo-200">
+            <PenTool className="h-4 w-4" />
           </div>
           <div>
-            <h1 className="text-xl font-bold text-slate-900">Whiteboard</h1>
+            <h1 className="text-lg font-bold text-slate-900">Sketchboard</h1>
             <p className="text-xs text-slate-500">Real-time collaborative infinite canvas</p>
           </div>
         </div>
@@ -110,15 +111,25 @@ export function AuthPage({ onAuth }: AuthPageProps) {
 
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">Password</label>
-            <input
-              type="password"
-              required
-              minLength={6}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-              className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm focus:border-indigo-500 focus:outline-none"
-            />
+            <div className="relative">
+              <input
+                type={showPassword ? "text" : "password"}
+                required
+                minLength={6}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 pr-10 text-sm focus:border-indigo-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((v) => !v)}
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1 text-slate-400 hover:text-slate-600"
+              >
+                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
           </div>
 
           <button

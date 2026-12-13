@@ -12,11 +12,13 @@ node_modules/
 dist/
 .vite/
 
-# Env files
+# Env & secrets files
 .env
 .env.local
 backend/.env
 frontend/.env
+.secrets.toml
+backend/.secrets.toml
 
 # OS / IDE
 .DS_Store

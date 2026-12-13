@@ -57,6 +57,29 @@ export const api = {
 
   me: () => request<User>("/api/auth/me"),
 
+  updateMe: (payload: { username?: string; email?: string }) =>
+    request<User>("/api/auth/me", {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  changePassword: (current_password: string, new_password: string) =>
+    request<{ detail: string }>("/api/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify({ current_password, new_password }),
+    }),
+
+  deleteMe: (password: string) =>
+    request<void>("/api/auth/me", {
+      method: "DELETE",
+      body: JSON.stringify({ password }),
+    }),
+
+  searchUsers: (q: string) =>
+    request<Array<{ id: string; username: string; email: string }>>(
+      `/api/auth/users/search?q=${encodeURIComponent(q)}`
+    ),
+
   listBoards: () => request<Board[]>("/api/boards"),
 
   createBoard: (name: string) =>

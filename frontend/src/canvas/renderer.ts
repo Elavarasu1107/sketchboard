@@ -54,11 +54,42 @@ export function getElementBounds(el: BoardElement): Bounds {
   return { x, y, w: Math.abs(el.width), h: Math.abs(el.height) };
 }
 
-export function hitTest(elements: BoardElement[], wx: number, wy: number): BoardElement | null {
+function distToSegment(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return Math.hypot(px - x1, py - y1);
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+export function hitTest(elements: BoardElement[], wx: number, wy: number, pad = 8): BoardElement | null {
   for (let i = elements.length - 1; i >= 0; i--) {
     const el = elements[i];
+    if (el.type === "pen" && el.data.points && el.data.points.length > 0) {
+      const pts = el.data.points;
+      const threshold = pad + (el.data.strokeWidth || 2) / 2;
+      if (pts.length === 1) {
+        if (Math.hypot(wx - pts[0].x, wy - pts[0].y) <= threshold) return el;
+      } else {
+        for (let j = 0; j < pts.length - 1; j++) {
+          if (distToSegment(wx, wy, pts[j].x, pts[j].y, pts[j + 1].x, pts[j + 1].y) <= threshold) {
+            return el;
+          }
+        }
+      }
+      continue;
+    }
+
+    if (el.type === "line" || el.type === "arrow") {
+      const threshold = pad + (el.data.strokeWidth || 2) / 2;
+      if (distToSegment(wx, wy, el.x, el.y, el.x + el.width, el.y + el.height) <= threshold) {
+        return el;
+      }
+      continue;
+    }
+
     const b = getElementBounds(el);
-    const pad = 8;
     if (wx >= b.x - pad && wx <= b.x + b.w + pad && wy >= b.y - pad && wy <= b.y + b.h + pad) {
       return el;
     }
