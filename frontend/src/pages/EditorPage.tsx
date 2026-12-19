@@ -107,6 +107,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
   const isPanningRef = useRef(false);
   const isErasingRef = useRef(false);
   const lastErasePosRef = useRef<{ x: number; y: number } | null>(null);
+  const pointerWorldRef = useRef<{ x: number; y: number } | null>(null);
   const eraseSnapshotRef = useRef<BoardElement[] | null>(null);
   const spaceDownRef = useRef(false);
   const panStartRef = useRef({ x: 0, y: 0, camX: 0, camY: 0 });
@@ -138,6 +139,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     strokeColor,
     fillColor,
     strokeWidth,
+    eraserSize,
     opacity,
     camera,
     presence,
@@ -153,6 +155,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     setStrokeColor,
     setFillColor,
     setStrokeWidth,
+    setEraserSize,
     setOpacity,
     setCamera,
     setPresence,
@@ -381,14 +384,54 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     return () => cancelAnimationFrame(raf);
   }, [editingText?.id]);
 
+  // Attach non-passive wheel listener so Ctrl+Wheel zoom can preventDefault without console warnings
+  const hasBoard = board !== null;
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const rect = canvas.getBoundingClientRect();
+        const sx = e.clientX - rect.left;
+        const sy = e.clientY - rect.top;
+        const factor = e.deltaY < 0 ? 1.1 : 0.9;
+        setCamera((c) => {
+          const nextZoom = Math.min(4, Math.max(0.2, Number((c.zoom * factor).toFixed(2))));
+          const wx = sx / c.zoom - c.x;
+          const wy = sy / c.zoom - c.y;
+          return {
+            zoom: nextZoom,
+            x: sx / nextZoom - wx,
+            y: sy / nextZoom - wy,
+          };
+        });
+      } else {
+        setCamera((c) => ({
+          ...c,
+          x: c.x - e.deltaX / c.zoom,
+          y: c.y - e.deltaY / c.zoom,
+        }));
+      }
+    };
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", onWheel);
+  }, [hasBoard, setCamera]);
+
   // Render loop (reads store state directly to avoid restarting RAF on cursor/element updates)
   useEffect(() => {
     let rafId = 0;
     const render = () => {
       const canvas = canvasRef.current;
       if (canvas) {
-        const { elements: curElements, selectedId: curSelectedId, camera: curCamera, cursors: curCursors } =
-          useBoardStore.getState();
+        const {
+          elements: curElements,
+          selectedId: curSelectedId,
+          camera: curCamera,
+          cursors: curCursors,
+          tool: curTool,
+          eraserSize: curEraserSize,
+        } = useBoardStore.getState();
         const dpr = window.devicePixelRatio || 1;
         const rect = canvas.getBoundingClientRect();
         if (canvas.width !== Math.floor(rect.width * dpr) || canvas.height !== Math.floor(rect.height * dpr)) {
@@ -414,6 +457,19 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
           if (drawingElRef.current) {
             drawElement(ctx, drawingElRef.current, false);
           }
+          if (curTool === "eraser" && pointerWorldRef.current) {
+            const p = pointerWorldRef.current;
+            const r = curEraserSize / curCamera.zoom;
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+            ctx.fillStyle = "rgba(255, 255, 255, 0.55)";
+            ctx.fill();
+            ctx.strokeStyle = "#0f172a";
+            ctx.lineWidth = 1.5 / curCamera.zoom;
+            ctx.stroke();
+            ctx.restore();
+          }
           ctx.restore();
 
           drawRemoteCursors(ctx, curCursors, curCamera);
@@ -432,7 +488,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
   });
 
   const eraseCircle = (wx: number, wy: number) => {
-    const radius = 10 / camera.zoom;
+    const radius = useBoardStore.getState().eraserSize / camera.zoom;
     const current = useBoardStore.getState().elements;
     let changed = false;
     const next: BoardElement[] = [];
@@ -484,7 +540,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
       return;
     }
 
-    const radius = 10 / camera.zoom;
+    const radius = useBoardStore.getState().eraserSize / camera.zoom;
     const dist = Math.hypot(wx - last.x, wy - last.y);
     const step = Math.max(1, radius * 0.4);
     const steps = Math.max(1, Math.ceil(dist / step));
@@ -664,6 +720,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     }
 
     const world = screenToWorld(sx, sy);
+    pointerWorldRef.current = world;
 
     const now = Date.now();
     if (now - lastCursorSentRef.current > 40) {
@@ -790,32 +847,6 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
         upsertElement(active, true);
         sendWs({ type: "element_upsert", element: active });
       }
-    }
-  };
-
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    if (e.ctrlKey || e.metaKey) {
-      e.preventDefault();
-      const rect = e.currentTarget.getBoundingClientRect();
-      const sx = e.clientX - rect.left;
-      const sy = e.clientY - rect.top;
-      const factor = e.deltaY < 0 ? 1.1 : 0.9;
-      setCamera((c) => {
-        const nextZoom = Math.min(4, Math.max(0.2, Number((c.zoom * factor).toFixed(2))));
-        const wx = sx / c.zoom - c.x;
-        const wy = sy / c.zoom - c.y;
-        return {
-          zoom: nextZoom,
-          x: sx / nextZoom - wx,
-          y: sy / nextZoom - wy,
-        };
-      });
-    } else {
-      setCamera((c) => ({
-        ...c,
-        x: c.x - e.deltaX / c.zoom,
-        y: c.y - e.deltaY / c.zoom,
-      }));
     }
   };
 
@@ -1121,6 +1152,32 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
       {/* Style Properties Bar */}
       {canEdit && (
         <div className="absolute left-2.5 top-16 max-h-[calc(100vh-6.5rem)] overflow-y-auto z-20 flex flex-col gap-2 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200/80 p-2 shadow-sm">
+          {tool === "eraser" ? (
+            <div className="space-y-1.5">
+              <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
+                Eraser
+              </div>
+              <div className="flex flex-col items-center gap-1.5">
+                {[6, 12, 20, 32].map((sz) => (
+                  <button
+                    key={sz}
+                    aria-label={`Eraser size ${sz}px`}
+                    title={`Eraser ${sz}px`}
+                    onClick={() => setEraserSize(sz)}
+                    className={`w-9 h-7 rounded-md flex items-center justify-center transition ${
+                      eraserSize === sz ? "bg-indigo-50 ring-1 ring-indigo-500" : "hover:bg-slate-100"
+                    }`}
+                  >
+                    <span
+                      style={{ width: Math.min(20, Math.max(6, sz * 0.65)), height: Math.min(20, Math.max(6, sz * 0.65)) }}
+                      className="rounded-full border-2 border-slate-800 bg-white block"
+                    />
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <>
           <div className="space-y-1">
             <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
               Stroke
@@ -1274,6 +1331,8 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
               </button>
             </div>
           )}
+            </>
+          )}
         </div>
       )}
 
@@ -1377,6 +1436,9 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
+        onPointerLeave={() => {
+          pointerWorldRef.current = null;
+        }}
         onContextMenu={(e) => e.preventDefault()}
         onDoubleClick={(e) => {
           if (!canEdit) return;
@@ -1393,14 +1455,13 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
             });
           }
         }}
-        onWheel={handleWheel}
         className={`h-full w-full block touch-none ${
           rightPanning || spacePanning
             ? "cursor-whiteboard-hand"
             : tool === "select"
               ? "cursor-whiteboard-select"
               : tool === "eraser"
-                ? "cursor-whiteboard-eraser"
+                ? "cursor-none"
                 : tool === "text"
                   ? "cursor-whiteboard-text"
                   : "cursor-whiteboard-crosshair"
