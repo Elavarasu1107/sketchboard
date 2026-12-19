@@ -45,8 +45,15 @@ interface EditorPageProps {
   onBack: () => void;
 }
 
-const SIZE_PRESETS = [1, 2, 4, 8] as const;
-const ERASER_RADIUS_BY_SIZE: Record<number, number> = { 1: 3, 2: 6, 4: 12, 8: 24 };
+const SIZE_PRESETS = [1, 2, 3, 4, 6, 8] as const;
+const ERASER_RADIUS_BY_SIZE: Record<number, number> = {
+  1: 3,
+  2: 6,
+  3: 9,
+  4: 12,
+  6: 18,
+  8: 24,
+};
 const getEraserRadius = (size: number) => ERASER_RADIUS_BY_SIZE[size] ?? Math.max(3, size * 3);
 
 const STROKE_COLORS = [
