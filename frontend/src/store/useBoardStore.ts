@@ -19,7 +19,6 @@ interface BoardStoreState {
   strokeColor: string;
   fillColor: string;
   strokeWidth: number;
-  eraserSize: number;
   opacity: number;
   camera: Camera;
   presence: PresenceUser[];
@@ -37,7 +36,6 @@ interface BoardStoreState {
   setStrokeColor: (color: string) => void;
   setFillColor: (color: string) => void;
   setStrokeWidth: (width: number) => void;
-  setEraserSize: (size: number) => void;
   setOpacity: (opacity: number) => void;
   setCamera: (camera: Camera | ((prev: Camera) => Camera)) => void;
   setPresence: (users: PresenceUser[]) => void;
@@ -74,8 +72,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   tool: "pen",
   strokeColor: "#1e293b",
   fillColor: "transparent",
-  strokeWidth: 3,
-  eraserSize: 12,
+  strokeWidth: 2,
   opacity: 1,
   camera: { x: 0, y: 0, zoom: 1 },
   presence: [],
@@ -143,7 +140,6 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   setStrokeColor: (strokeColor) => set({ strokeColor }),
   setFillColor: (fillColor) => set({ fillColor }),
   setStrokeWidth: (strokeWidth) => set({ strokeWidth }),
-  setEraserSize: (eraserSize) => set({ eraserSize }),
   setOpacity: (opacity) => set({ opacity }),
 
   setCamera: (camera) =>

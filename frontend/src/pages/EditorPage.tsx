@@ -45,6 +45,10 @@ interface EditorPageProps {
   onBack: () => void;
 }
 
+const SIZE_PRESETS = [1, 2, 4, 8] as const;
+const ERASER_RADIUS_BY_SIZE: Record<number, number> = { 1: 3, 2: 6, 4: 12, 8: 24 };
+const getEraserRadius = (size: number) => ERASER_RADIUS_BY_SIZE[size] ?? Math.max(3, size * 3);
+
 const STROKE_COLORS = [
   { value: "#1e293b", label: "Slate" },
   { value: "#ef4444", label: "Red" },
@@ -139,7 +143,6 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     strokeColor,
     fillColor,
     strokeWidth,
-    eraserSize,
     opacity,
     camera,
     presence,
@@ -155,7 +158,6 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     setStrokeColor,
     setFillColor,
     setStrokeWidth,
-    setEraserSize,
     setOpacity,
     setCamera,
     setPresence,
@@ -430,7 +432,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
           camera: curCamera,
           cursors: curCursors,
           tool: curTool,
-          eraserSize: curEraserSize,
+          strokeWidth: curStrokeWidth,
         } = useBoardStore.getState();
         const dpr = window.devicePixelRatio || 1;
         const rect = canvas.getBoundingClientRect();
@@ -459,7 +461,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
           }
           if (curTool === "eraser" && pointerWorldRef.current) {
             const p = pointerWorldRef.current;
-            const r = curEraserSize / curCamera.zoom;
+            const r = getEraserRadius(curStrokeWidth) / curCamera.zoom;
             ctx.save();
             ctx.beginPath();
             ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
@@ -488,7 +490,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
   });
 
   const eraseCircle = (wx: number, wy: number) => {
-    const radius = useBoardStore.getState().eraserSize / camera.zoom;
+    const radius = getEraserRadius(useBoardStore.getState().strokeWidth) / camera.zoom;
     const current = useBoardStore.getState().elements;
     let changed = false;
     const next: BoardElement[] = [];
@@ -540,7 +542,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
       return;
     }
 
-    const radius = useBoardStore.getState().eraserSize / camera.zoom;
+    const radius = getEraserRadius(useBoardStore.getState().strokeWidth) / camera.zoom;
     const dist = Math.hypot(wx - last.x, wy - last.y);
     const step = Math.max(1, radius * 0.4);
     const steps = Math.max(1, Math.ceil(dist / step));
@@ -1152,32 +1154,6 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
       {/* Style Properties Bar */}
       {canEdit && (
         <div className="absolute left-2.5 top-16 max-h-[calc(100vh-6.5rem)] overflow-y-auto z-20 flex flex-col gap-2 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200/80 p-2 shadow-sm">
-          {tool === "eraser" ? (
-            <div className="space-y-1.5">
-              <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
-                Eraser
-              </div>
-              <div className="flex flex-col items-center gap-1.5">
-                {[6, 12, 20, 32].map((sz) => (
-                  <button
-                    key={sz}
-                    aria-label={`Eraser size ${sz}px`}
-                    title={`Eraser ${sz}px`}
-                    onClick={() => setEraserSize(sz)}
-                    className={`w-9 h-7 rounded-md flex items-center justify-center transition ${
-                      eraserSize === sz ? "bg-indigo-50 ring-1 ring-indigo-500" : "hover:bg-slate-100"
-                    }`}
-                  >
-                    <span
-                      style={{ width: Math.min(20, Math.max(6, sz * 0.65)), height: Math.min(20, Math.max(6, sz * 0.65)) }}
-                      className="rounded-full border-2 border-slate-800 bg-white block"
-                    />
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <>
           <div className="space-y-1">
             <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
               Stroke
@@ -1249,11 +1225,19 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
               Size
             </div>
             <div className="flex flex-col gap-0.5">
-              {[2, 4, 8].map((w) => (
+              {SIZE_PRESETS.map((w) => (
                 <button
                   key={w}
-                  aria-label={`Stroke width ${w}px`}
-                  title={`${w}px`}
+                  aria-label={
+                    tool === "eraser"
+                      ? `Size ${w} (eraser radius ${getEraserRadius(w)}px)`
+                      : `Stroke width ${w}px`
+                  }
+                  title={
+                    tool === "eraser"
+                      ? `Eraser ${getEraserRadius(w) * 2}px`
+                      : `${w}px`
+                  }
                   onClick={() => {
                     setStrokeWidth(w);
                     if (selectedId) {
@@ -1270,7 +1254,10 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
                   }`}
                 >
                   <span
-                    style={{ height: w, backgroundColor: strokeColor }}
+                    style={{
+                      height: w,
+                      backgroundColor: tool === "eraser" ? "#0f172a" : strokeColor,
+                    }}
                     className="w-6 rounded-full block"
                   />
                 </button>
@@ -1330,8 +1317,6 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
             </div>
-          )}
-            </>
           )}
         </div>
       )}
