@@ -78,26 +78,61 @@ export function exportSVG(elements: BoardElement[], boardName: string) {
     const fill = el.data.fill && el.data.fill !== "transparent" ? el.data.fill : "none";
     const sw = el.data.strokeWidth || 2;
     const opacity = el.data.opacity ?? 1;
+    const dash =
+      el.data.strokeStyle === "dashed"
+        ? ` stroke-dasharray="${Math.max(6, sw * 3)} ${Math.max(4, sw * 2)}"`
+        : "";
+    const fontWeight = el.data.fontWeight === "bold" ? "700" : "500";
 
     if (el.type === "pen" && el.data.points?.length) {
       const d = el.data.points.map((p, i) => `${i === 0 ? "M" : "L"} ${p.x} ${p.y}`).join(" ");
-      parts.push(`<path d="${d}" stroke="${stroke}" stroke-width="${sw}" fill="none" stroke-linecap="round" stroke-linejoin="round" opacity="${opacity}"/>`);
+      parts.push(`<path d="${d}" stroke="${stroke}" stroke-width="${sw}" fill="none" stroke-linecap="round" stroke-linejoin="round"${dash} opacity="${opacity}"/>`);
     } else if (el.type === "rect") {
       const b = getElementBounds(el);
-      parts.push(`<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="6" stroke="${stroke}" stroke-width="${sw}" fill="${fill}" opacity="${opacity}"/>`);
+      parts.push(`<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="6" stroke="${stroke}" stroke-width="${sw}" fill="${fill}"${dash} opacity="${opacity}"/>`);
+      if (el.data.text) {
+        const fs = Math.min(20, Math.max(12, Math.floor(Math.min(b.w, b.h) * 0.22)));
+        parts.push(`<text x="${b.x + b.w / 2}" y="${b.y + b.h / 2}" text-anchor="middle" dominant-baseline="central" font-family="Inter, sans-serif" font-size="${fs}" font-weight="${fontWeight}" fill="${stroke}" opacity="${opacity}">${escapeXml(el.data.text)}</text>`);
+      }
     } else if (el.type === "ellipse") {
       const b = getElementBounds(el);
-      parts.push(`<ellipse cx="${b.x + b.w / 2}" cy="${b.y + b.h / 2}" rx="${b.w / 2}" ry="${b.h / 2}" stroke="${stroke}" stroke-width="${sw}" fill="${fill}" opacity="${opacity}"/>`);
+      parts.push(`<ellipse cx="${b.x + b.w / 2}" cy="${b.y + b.h / 2}" rx="${b.w / 2}" ry="${b.h / 2}" stroke="${stroke}" stroke-width="${sw}" fill="${fill}"${dash} opacity="${opacity}"/>`);
+      if (el.data.text) {
+        const fs = Math.min(20, Math.max(12, Math.floor(Math.min(b.w, b.h) * 0.2)));
+        parts.push(`<text x="${b.x + b.w / 2}" y="${b.y + b.h / 2}" text-anchor="middle" dominant-baseline="central" font-family="Inter, sans-serif" font-size="${fs}" font-weight="${fontWeight}" fill="${stroke}" opacity="${opacity}">${escapeXml(el.data.text)}</text>`);
+      }
     } else if (el.type === "line" || el.type === "arrow") {
-      parts.push(`<line x1="${el.x}" y1="${el.y}" x2="${el.x + el.width}" y2="${el.y + el.height}" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round" opacity="${opacity}"/>`);
+      const x1 = el.x;
+      const y1 = el.y;
+      const x2 = el.x + el.width;
+      const y2 = el.y + el.height;
+      const routing = el.type === "arrow" ? el.data.routing || "straight" : "straight";
+      let d = `M ${x1} ${y1} L ${x2} ${y2}`;
+      let lx = (x1 + x2) / 2;
+      let ly = (y1 + y2) / 2;
+      if (routing === "elbow") {
+        const midX = (x1 + x2) / 2;
+        d = `M ${x1} ${y1} L ${midX} ${y1} L ${midX} ${y2} L ${x2} ${y2}`;
+        lx = midX;
+      } else if (routing === "curved") {
+        const cpx = (x1 + x2) / 2;
+        const cpy = y1;
+        d = `M ${x1} ${y1} Q ${cpx} ${cpy} ${x2} ${y2}`;
+        lx = 0.25 * x1 + 0.5 * cpx + 0.25 * x2;
+        ly = 0.25 * y1 + 0.5 * cpy + 0.25 * y2;
+      }
+      parts.push(`<path d="${d}" stroke="${stroke}" stroke-width="${sw}" fill="none" stroke-linecap="round"${dash} opacity="${opacity}"/>`);
+      if (el.type === "arrow" && el.data.text) {
+        parts.push(`<text x="${lx}" y="${ly}" text-anchor="middle" dominant-baseline="central" font-family="Inter, sans-serif" font-size="13" font-weight="${fontWeight}" fill="${stroke}" opacity="${opacity}">${escapeXml(el.data.text)}</text>`);
+      }
     } else if (el.type === "text") {
       const fs = el.data.fontSize || 20;
-      parts.push(`<text x="${el.x}" y="${el.y + fs}" font-family="Inter, sans-serif" font-size="${fs}" fill="${stroke}" opacity="${opacity}">${escapeXml(el.data.text || "")}</text>`);
+      parts.push(`<text x="${el.x}" y="${el.y + fs}" font-family="Inter, sans-serif" font-size="${fs}" font-weight="${fontWeight}" fill="${stroke}" opacity="${opacity}">${escapeXml(el.data.text || "")}</text>`);
     } else if (el.type === "sticky") {
       const b = getElementBounds(el);
       const bg = el.data.fill && el.data.fill !== "transparent" ? el.data.fill : "#fef08a";
       parts.push(`<rect x="${b.x}" y="${b.y}" width="${Math.max(b.w, 140)}" height="${Math.max(b.h, 120)}" rx="8" fill="${bg}" stroke="#cbd5e1" opacity="${opacity}"/>`);
-      parts.push(`<text x="${b.x + 12}" y="${b.y + 28}" font-family="Inter, sans-serif" font-size="15" fill="#1e293b">${escapeXml(el.data.text || "")}</text>`);
+      parts.push(`<text x="${b.x + 12}" y="${b.y + 28}" font-family="Inter, sans-serif" font-size="15" font-weight="${fontWeight}" fill="#1e293b">${escapeXml(el.data.text || "")}</text>`);
     }
   }
 

@@ -15,10 +15,15 @@ interface HistoryEntry {
 interface BoardStoreState {
   elements: BoardElement[];
   selectedId: string | null;
+  selectedIds: string[];
   tool: ToolType;
   strokeColor: string;
   fillColor: string;
   strokeWidth: number;
+  strokeStyle: "solid" | "dashed";
+  arrowRouting: "straight" | "elbow" | "curved";
+  fontWeight: "normal" | "bold";
+  textAlign: "left" | "center" | "right";
   opacity: number;
   camera: Camera;
   presence: PresenceUser[];
@@ -32,10 +37,15 @@ interface BoardStoreState {
   deleteElement: (id: string, recordHistory?: boolean) => void;
   clearBoard: (recordHistory?: boolean) => void;
   setSelectedId: (id: string | null) => void;
+  setSelectedIds: (ids: string[]) => void;
   setTool: (tool: ToolType) => void;
   setStrokeColor: (color: string) => void;
   setFillColor: (color: string) => void;
   setStrokeWidth: (width: number) => void;
+  setStrokeStyle: (style: "solid" | "dashed") => void;
+  setArrowRouting: (routing: "straight" | "elbow" | "curved") => void;
+  setFontWeight: (weight: "normal" | "bold") => void;
+  setTextAlign: (align: "left" | "center" | "right") => void;
   setOpacity: (opacity: number) => void;
   setCamera: (camera: Camera | ((prev: Camera) => Camera)) => void;
   setPresence: (users: PresenceUser[]) => void;
@@ -69,10 +79,15 @@ function diffElements(fromList: BoardElement[], toList: BoardElement[]) {
 export const useBoardStore = create<BoardStoreState>((set, get) => ({
   elements: [],
   selectedId: null,
+  selectedIds: [],
   tool: "pen",
   strokeColor: "#1e293b",
   fillColor: "transparent",
   strokeWidth: 2,
+  strokeStyle: "solid",
+  arrowRouting: "straight",
+  fontWeight: "normal",
+  textAlign: "left",
   opacity: 1,
   camera: { x: 0, y: 0, zoom: 1 },
   presence: [],
@@ -110,16 +125,18 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   deleteElement: (id, recordHistory = false) =>
     set((state) => {
       const next = state.elements.filter((e) => e.id !== id);
-      const selectedId = state.selectedId === id ? null : state.selectedId;
+      const selectedIds = state.selectedIds.filter((sid) => sid !== id);
+      const selectedId = selectedIds[0] ?? null;
       if (recordHistory) {
         return {
           elements: next,
           selectedId,
+          selectedIds,
           undoStack: [...state.undoStack.slice(-49), { prev: state.elements, next }],
           redoStack: [],
         };
       }
-      return { elements: next, selectedId };
+      return { elements: next, selectedId, selectedIds };
     }),
 
   clearBoard: (recordHistory = false) =>
@@ -128,18 +145,26 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
         return {
           elements: [],
           selectedId: null,
+          selectedIds: [],
           undoStack: [...state.undoStack.slice(-49), { prev: state.elements, next: [] }],
           redoStack: [],
         };
       }
-      return { elements: [], selectedId: null };
+      return { elements: [], selectedId: null, selectedIds: [] };
     }),
 
-  setSelectedId: (selectedId) => set({ selectedId }),
+  setSelectedId: (selectedId) =>
+    set({ selectedId, selectedIds: selectedId ? [selectedId] : [] }),
+  setSelectedIds: (selectedIds) =>
+    set({ selectedIds, selectedId: selectedIds[0] ?? null }),
   setTool: (tool) => set({ tool }),
   setStrokeColor: (strokeColor) => set({ strokeColor }),
   setFillColor: (fillColor) => set({ fillColor }),
   setStrokeWidth: (strokeWidth) => set({ strokeWidth }),
+  setStrokeStyle: (strokeStyle) => set({ strokeStyle }),
+  setArrowRouting: (arrowRouting) => set({ arrowRouting }),
+  setFontWeight: (fontWeight) => set({ fontWeight }),
+  setTextAlign: (textAlign) => set({ textAlign }),
   setOpacity: (opacity) => set({ opacity }),
 
   setCamera: (camera) =>
@@ -166,6 +191,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     set({
       elements: entry.prev,
       selectedId: null,
+      selectedIds: [],
       undoStack: state.undoStack.slice(0, -1),
       redoStack: [...state.redoStack, { prev: entry.prev, next: state.elements }],
     });
@@ -181,6 +207,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     set({
       elements: entry.next,
       selectedId: null,
+      selectedIds: [],
       redoStack: state.redoStack.slice(0, -1),
       undoStack: [...state.undoStack, { prev: state.elements, next: entry.next }],
     });
@@ -191,6 +218,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     set({
       elements: [],
       selectedId: null,
+      selectedIds: [],
       camera: { x: 0, y: 0, zoom: 1 },
       presence: [],
       cursors: {},

@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   ArrowLeft,
   ArrowUpRight,
+  Bold,
   Circle,
   Copy,
   Crown,
@@ -12,6 +16,8 @@ import {
   FileJson,
   HelpCircle,
   Image as ImageIcon,
+  Map as MapIcon,
+  Maximize2,
   Minus,
   MousePointer2,
   Pen,
@@ -31,13 +37,21 @@ import {
 import { api, buildWsUrl } from "../api/client";
 import { exportJSON, exportPNG, exportSVG } from "../canvas/export";
 import { eraseLineAt, erasePenStrokeAt } from "../canvas/eraser";
-import { drawElement, drawGrid, drawRemoteCursors, hitTest } from "../canvas/renderer";
+import {
+  drawElement,
+  drawGrid,
+  drawRemoteCursors,
+  getEdgeAnchor,
+  getElementBounds,
+  hitTest,
+} from "../canvas/renderer";
 import { ConfirmModal } from "../components/ConfirmModal";
+import { Minimap } from "../components/Minimap";
 import { PromptModal } from "../components/PromptModal";
 import { ShareModal } from "../components/ShareModal";
 import { useBoardStore } from "../store/useBoardStore";
 import { generateId } from "../utils/id";
-import type { BoardDetail, BoardElement, ElementType, ToolType } from "../types";
+import type { BoardDetail, BoardElement, ElementData, ElementType, ToolType } from "../types";
 
 interface EditorPageProps {
   boardId: string;
@@ -91,6 +105,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
   const [showShare, setShowShare] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [showMinimap, setShowMinimap] = useState(true);
   const [wsStatus, setWsStatus] = useState<"connecting" | "connected" | "reconnecting">("connecting");
   const [spacePanning, setSpacePanning] = useState(false);
   const [rightPanning, setRightPanning] = useState(false);
@@ -100,12 +115,14 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
   const [renameBusy, setRenameBusy] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
   const [alertMessage, setAlertMessage] = useState<{ title: string; message: string } | null>(null);
+  const [pendingImport, setPendingImport] = useState<BoardElement[] | null>(null);
   const [editingText, setEditingText] = useState<{
     id: string;
     x: number;
     y: number;
     value: string;
     isSticky: boolean;
+    isShapeLabel?: boolean;
   } | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -135,21 +152,24 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
 
   const drawingElRef = useRef<BoardElement | null>(null);
   const draggingRef = useRef<{
-    id: string;
     startX: number;
     startY: number;
-    origEl: BoardElement;
+    origMap: Map<string, BoardElement>;
     prevSnapshot: BoardElement[];
   } | null>(null);
   const lastCursorSentRef = useRef(0);
 
   const {
     elements,
-    selectedId,
+    selectedIds,
     tool,
     strokeColor,
     fillColor,
     strokeWidth,
+    strokeStyle,
+    arrowRouting,
+    fontWeight,
+    textAlign,
     opacity,
     camera,
     presence,
@@ -158,13 +178,17 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     setElements,
     upsertElement,
     commitSnapshot,
-    deleteElement,
     clearBoard,
     setSelectedId,
+    setSelectedIds,
     setTool,
     setStrokeColor,
     setFillColor,
     setStrokeWidth,
+    setStrokeStyle,
+    setArrowRouting,
+    setFontWeight,
+    setTextAlign,
     setOpacity,
     setCamera,
     setPresence,
@@ -281,25 +305,137 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
   }, [canEdit, redo, sendWs]);
 
   const handleDuplicateSelected = useCallback(() => {
-    if (!canEdit || !selectedId) return;
-    const orig = elements.find((el) => el.id === selectedId);
-    if (!orig) return;
-    const copy: BoardElement = {
-      ...orig,
-      id: generateId(),
-      x: orig.x + 20,
-      y: orig.y + 20,
-      z_index: elements.length + 1,
-      data: {
-        ...orig.data,
-        points: orig.data.points?.map((p) => ({ ...p, x: p.x + 20, y: p.y + 20 })),
-      },
-    };
-    upsertElement(copy, true);
-    sendWs({ type: "element_upsert", element: copy });
-    setSelectedId(copy.id);
-    showToast("Duplicated element");
-  }, [canEdit, selectedId, elements, upsertElement, sendWs, setSelectedId, showToast]);
+    if (!canEdit || selectedIds.length === 0) return;
+    const prev = useBoardStore.getState().elements;
+    const selSet = new Set(selectedIds);
+    const groupRemap = new Map<string, string>();
+    const copies: BoardElement[] = [];
+
+    for (const orig of prev) {
+      if (!selSet.has(orig.id)) continue;
+      let nextGroupId = orig.data.groupId;
+      if (nextGroupId) {
+        if (!groupRemap.has(nextGroupId)) groupRemap.set(nextGroupId, generateId());
+        nextGroupId = groupRemap.get(nextGroupId);
+      }
+      copies.push({
+        ...orig,
+        id: generateId(),
+        x: orig.x + 20,
+        y: orig.y + 20,
+        z_index: prev.length + copies.length + 1,
+        data: {
+          ...orig.data,
+          groupId: nextGroupId,
+          startBinding: undefined,
+          endBinding: undefined,
+          points: orig.data.points?.map((p) => ({ ...p, x: p.x + 20, y: p.y + 20 })),
+        },
+      });
+    }
+    if (copies.length === 0) return;
+    commitSnapshot(prev, [...prev, ...copies]);
+    for (const c of copies) sendWs({ type: "element_upsert", element: c });
+    setSelectedIds(copies.map((c) => c.id));
+    showToast(copies.length === 1 ? "Duplicated element" : `Duplicated ${copies.length} elements`);
+  }, [canEdit, selectedIds, commitSnapshot, sendWs, setSelectedIds, showToast]);
+
+  const handleGroupToggle = useCallback(
+    (ungroup: boolean) => {
+      if (!canEdit || selectedIds.length === 0) return;
+      const prev = useBoardStore.getState().elements;
+      const selSet = new Set(selectedIds);
+      if (ungroup) {
+        const next = prev.map((el) =>
+          selSet.has(el.id) && el.data.groupId
+            ? { ...el, data: { ...el.data, groupId: undefined } }
+            : el
+        );
+        commitSnapshot(prev, next);
+        for (const el of next) {
+          if (selSet.has(el.id)) sendWs({ type: "element_upsert", element: el });
+        }
+        showToast("Ungrouped");
+      } else if (selectedIds.length >= 2) {
+        const newGroupId = generateId();
+        const next = prev.map((el) =>
+          selSet.has(el.id) ? { ...el, data: { ...el.data, groupId: newGroupId } } : el
+        );
+        commitSnapshot(prev, next);
+        for (const el of next) {
+          if (selSet.has(el.id)) sendWs({ type: "element_upsert", element: el });
+        }
+        showToast(`Grouped ${selectedIds.length} elements`);
+      }
+    },
+    [canEdit, selectedIds, commitSnapshot, sendWs, showToast]
+  );
+
+  const applyStyleToSelection = useCallback(
+    (patch: Partial<ElementData>, filterType?: ElementType) => {
+      if (!canEdit || selectedIds.length === 0) return;
+      const prev = useBoardStore.getState().elements;
+      const selSet = new Set(selectedIds);
+      const changed: BoardElement[] = [];
+      const next = prev.map((el) => {
+        if (!selSet.has(el.id)) return el;
+        if (filterType && el.type !== filterType) return el;
+        const updated: BoardElement = { ...el, data: { ...el.data, ...patch } };
+        changed.push(updated);
+        return updated;
+      });
+      if (changed.length === 0) return;
+      commitSnapshot(prev, next);
+      for (const el of changed) {
+        sendWs({ type: "element_upsert", element: el });
+      }
+    },
+    [canEdit, selectedIds, commitSnapshot, sendWs]
+  );
+
+  const handleDeleteSelected = useCallback(() => {
+    if (!canEdit || selectedIds.length === 0) return;
+    const prev = useBoardStore.getState().elements;
+    const selSet = new Set(selectedIds);
+    const next = prev.filter((el) => !selSet.has(el.id));
+    commitSnapshot(prev, next);
+    sendWs({ type: "element_delete", ids: selectedIds });
+    setSelectedIds([]);
+  }, [canEdit, selectedIds, commitSnapshot, sendWs, setSelectedIds]);
+
+  const fitToContent = useCallback(() => {
+    const curElements = useBoardStore.getState().elements;
+    const canvas = canvasRef.current;
+    if (!canvas || curElements.length === 0) {
+      setCamera({ x: 0, y: 0, zoom: 1 });
+      return;
+    }
+    const rect = canvas.getBoundingClientRect();
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const el of curElements) {
+      const b = getElementBounds(el);
+      if (b.x < minX) minX = b.x;
+      if (b.y < minY) minY = b.y;
+      if (b.x + b.w > maxX) maxX = b.x + b.w;
+      if (b.y + b.h > maxY) maxY = b.y + b.h;
+    }
+    const pad = 64;
+    const contentW = Math.max(40, maxX - minX);
+    const contentH = Math.max(40, maxY - minY);
+    const scaleX = (rect.width - pad * 2) / contentW;
+    const scaleY = (rect.height - pad * 2) / contentH;
+    const zoom = Math.min(2, Math.max(0.2, Number(Math.min(scaleX, scaleY).toFixed(2))));
+    const centerX = (minX + maxX) / 2;
+    const centerY = (minY + maxY) / 2;
+    setCamera({
+      zoom,
+      x: rect.width / (2 * zoom) - centerX,
+      y: rect.height / (2 * zoom) - centerY,
+    });
+  }, [setCamera]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -324,6 +460,9 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d") {
         e.preventDefault();
         handleDuplicateSelected();
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "g") {
+        e.preventDefault();
+        handleGroupToggle(e.shiftKey);
       } else if ((e.metaKey || e.ctrlKey) && (e.key === "=" || e.key === "+")) {
         e.preventDefault();
         setCamera((c) => ({ ...c, zoom: Math.min(4, Number((c.zoom + 0.1).toFixed(2))) }));
@@ -333,9 +472,11 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
       } else if ((e.metaKey || e.ctrlKey) && e.key === "0") {
         e.preventDefault();
         setCamera({ x: 0, y: 0, zoom: 1 });
-      } else if ((e.key === "Delete" || e.key === "Backspace") && selectedId && canEdit) {
-        deleteElement(selectedId, true);
-        sendWs({ type: "element_delete", ids: [selectedId] });
+      } else if (e.shiftKey && e.code === "Digit1") {
+        e.preventDefault();
+        fitToContent();
+      } else if ((e.key === "Delete" || e.key === "Backspace") && selectedIds.length > 0 && canEdit) {
+        handleDeleteSelected();
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey) {
         const keyMap: Record<string, ToolType> = {
           v: "select",
@@ -370,7 +511,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [editingText, selectedId, canEdit, deleteElement, sendWs, handleUndo, handleRedo, handleDuplicateSelected, setCamera, setSelectedId, setTool]);
+  }, [editingText, selectedIds, canEdit, handleDeleteSelected, handleGroupToggle, handleUndo, handleRedo, handleDuplicateSelected, fitToContent, setCamera, setSelectedId, setTool]);
 
   // Clear selection when switching away from Select tool
   useEffect(() => {
@@ -435,12 +576,13 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
       if (canvas) {
         const {
           elements: curElements,
-          selectedId: curSelectedId,
+          selectedIds: curSelectedIds,
           camera: curCamera,
           cursors: curCursors,
           tool: curTool,
           strokeWidth: curStrokeWidth,
         } = useBoardStore.getState();
+        const curSelectedSet = new Set(curSelectedIds);
         const dpr = window.devicePixelRatio || 1;
         const rect = canvas.getBoundingClientRect();
         if (canvas.width !== Math.floor(rect.width * dpr) || canvas.height !== Math.floor(rect.height * dpr)) {
@@ -461,7 +603,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
           ctx.translate(curCamera.x, curCamera.y);
 
           for (const el of curElements) {
-            drawElement(ctx, el, el.id === curSelectedId);
+            drawElement(ctx, el, curSelectedSet.has(el.id));
           }
           if (drawingElRef.current) {
             drawElement(ctx, drawingElRef.current, false);
@@ -624,14 +766,43 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
 
     if (tool === "select") {
       const hit = hitTest(elements, world.x, world.y);
-      setSelectedId(hit ? hit.id : null);
-      if (hit) {
+      if (!hit) {
+        setSelectedIds([]);
+        return;
+      }
+
+      const groupIds = hit.data.groupId
+        ? elements.filter((el) => el.data.groupId === hit.data.groupId).map((el) => el.id)
+        : [hit.id];
+
+      let nextSelected: string[];
+      if (e.shiftKey) {
+        const currentSet = new Set(selectedIds);
+        const allIncluded = groupIds.every((id) => currentSet.has(id));
+        if (allIncluded) {
+          for (const id of groupIds) currentSet.delete(id);
+        } else {
+          for (const id of groupIds) currentSet.add(id);
+        }
+        nextSelected = Array.from(currentSet);
+      } else if (selectedIds.includes(hit.id)) {
+        nextSelected = selectedIds;
+      } else {
+        nextSelected = groupIds;
+      }
+
+      setSelectedIds(nextSelected);
+      if (nextSelected.length > 0) {
         e.currentTarget.setPointerCapture(e.pointerId);
+        const origMap = new Map<string, BoardElement>();
+        const selSet = new Set(nextSelected);
+        for (const el of elements) {
+          if (selSet.has(el.id)) origMap.set(el.id, structuredClone(el));
+        }
         draggingRef.current = {
-          id: hit.id,
           startX: world.x,
           startY: world.y,
-          origEl: structuredClone(hit),
+          origMap,
           prevSnapshot: elements,
         };
       }
@@ -677,6 +848,14 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
           }
         : null;
 
+    const bindableHit =
+      tool === "arrow"
+        ? elements.find((el) => {
+            if (el.type !== "rect" && el.type !== "ellipse" && el.type !== "sticky") return false;
+            return hitTest([el], world.x, world.y, 16) !== null;
+          })
+        : undefined;
+
     const newEl: BoardElement = {
       id: generateId(),
       type: tool as ElementType,
@@ -689,7 +868,14 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
         stroke: strokeColor,
         fill: fillColor,
         strokeWidth,
+        strokeStyle,
         opacity,
+        ...(tool === "arrow"
+          ? {
+              routing: arrowRouting,
+              ...(bindableHit ? { startBinding: { elementId: bindableHit.id } } : {}),
+            }
+          : {}),
         points: penPoint ? [penPoint] : undefined,
       },
     };
@@ -750,22 +936,60 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     }
 
     if (draggingRef.current) {
-      const { origEl, startX, startY } = draggingRef.current;
+      const { origMap, startX, startY, prevSnapshot } = draggingRef.current;
       const dx = world.x - startX;
       const dy = world.y - startY;
-      const moved: BoardElement = {
-        ...origEl,
-        x: origEl.x + dx,
-        y: origEl.y + dy,
-        data:
-          origEl.type === "pen" && origEl.data.points
-            ? {
-                ...origEl.data,
-                points: origEl.data.points.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy })),
-              }
-            : origEl.data,
-      };
-      upsertElement(moved, false);
+      const nextElements = prevSnapshot.map((el) => {
+        const origEl = origMap.get(el.id);
+        if (!origEl) return el;
+        return {
+          ...origEl,
+          x: origEl.x + dx,
+          y: origEl.y + dy,
+          data:
+            origEl.type === "pen" && origEl.data.points
+              ? {
+                  ...origEl.data,
+                  points: origEl.data.points.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy })),
+                }
+              : origEl.data,
+        };
+      });
+
+      // Keep bound arrows snapped to moved shapes
+      const byId = new Map(nextElements.map((el) => [el.id, el]));
+      const withArrows = nextElements.map((el) => {
+        if (el.type !== "arrow") return el;
+        const sb = el.data.startBinding ? byId.get(el.data.startBinding.elementId) : undefined;
+        const eb = el.data.endBinding ? byId.get(el.data.endBinding.elementId) : undefined;
+        if (!sb && !eb) return el;
+        if (origMap.has(el.id)) return el;
+
+        let x1 = el.x;
+        let y1 = el.y;
+        let x2 = el.x + el.width;
+        let y2 = el.y + el.height;
+        if (sb && eb) {
+          const sbB = getElementBounds(sb);
+          const ebB = getElementBounds(eb);
+          const p1 = getEdgeAnchor(sb, ebB.x + ebB.w / 2, ebB.y + ebB.h / 2);
+          const p2 = getEdgeAnchor(eb, sbB.x + sbB.w / 2, sbB.y + sbB.h / 2);
+          x1 = p1.x;
+          y1 = p1.y;
+          x2 = p2.x;
+          y2 = p2.y;
+        } else if (sb) {
+          const p1 = getEdgeAnchor(sb, x2, y2);
+          x1 = p1.x;
+          y1 = p1.y;
+        } else if (eb) {
+          const p2 = getEdgeAnchor(eb, x1, y1);
+          x2 = p2.x;
+          y2 = p2.y;
+        }
+        return { ...el, x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
+      });
+      setElements(withArrows);
       return;
     }
 
@@ -836,12 +1060,16 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     }
 
     if (draggingRef.current) {
-      const { id, prevSnapshot } = draggingRef.current;
+      const { prevSnapshot } = draggingRef.current;
       const current = useBoardStore.getState().elements;
-      const updated = current.find((e) => e.id === id);
-      if (updated) {
+      const prevMap = new Map(prevSnapshot.map((e) => [e.id, e]));
+      const changed = current.filter((el) => {
+        const old = prevMap.get(el.id);
+        return !old || JSON.stringify(old) !== JSON.stringify(el);
+      });
+      if (changed.length > 0) {
         commitSnapshot(prevSnapshot, current);
-        sendWs({ type: "element_upsert", element: updated });
+        for (const el of changed) sendWs({ type: "element_upsert", element: el });
       }
       draggingRef.current = null;
       return;
@@ -853,6 +1081,40 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
       const isTinyShape =
         active.type !== "pen" && Math.abs(active.width) < 3 && Math.abs(active.height) < 3;
       if (!isTinyShape) {
+        if (active.type === "arrow") {
+          const endX = active.x + active.width;
+          const endY = active.y + active.height;
+          const endTarget = elements.find((el) => {
+            if (el.type !== "rect" && el.type !== "ellipse" && el.type !== "sticky") return false;
+            return hitTest([el], endX, endY, 16) !== null;
+          });
+          if (endTarget && endTarget.id !== active.data.startBinding?.elementId) {
+            active.data.endBinding = { elementId: endTarget.id };
+          }
+          const startTarget = active.data.startBinding
+            ? elements.find((el) => el.id === active.data.startBinding?.elementId)
+            : undefined;
+          if (startTarget && endTarget && endTarget.id !== startTarget.id) {
+            const sbB = getElementBounds(startTarget);
+            const ebB = getElementBounds(endTarget);
+            const p1 = getEdgeAnchor(startTarget, ebB.x + ebB.w / 2, ebB.y + ebB.h / 2);
+            const p2 = getEdgeAnchor(endTarget, sbB.x + sbB.w / 2, sbB.y + sbB.h / 2);
+            active.x = p1.x;
+            active.y = p1.y;
+            active.width = p2.x - p1.x;
+            active.height = p2.y - p1.y;
+          } else if (startTarget) {
+            const p1 = getEdgeAnchor(startTarget, endX, endY);
+            active.x = p1.x;
+            active.y = p1.y;
+            active.width = endX - p1.x;
+            active.height = endY - p1.y;
+          } else if (endTarget) {
+            const p2 = getEdgeAnchor(endTarget, active.x, active.y);
+            active.width = p2.x - active.x;
+            active.height = p2.y - active.y;
+          }
+        }
         upsertElement(active, true);
         sendWs({ type: "element_upsert", element: active });
       }
@@ -863,7 +1125,17 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     if (!editingText) return;
     const text = editingText.value.trim();
     const existing = elements.find((item) => item.id === editingText.id);
-    if (text) {
+    if (existing && editingText.isShapeLabel) {
+      const updated: BoardElement = {
+        ...existing,
+        data: {
+          ...existing.data,
+          text,
+        },
+      };
+      upsertElement(updated, true);
+      sendWs({ type: "element_upsert", element: updated });
+    } else if (text) {
       const el: BoardElement = existing
         ? {
             ...existing,
@@ -889,6 +1161,8 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
                 : "transparent",
               text,
               fontSize: 20,
+              fontWeight,
+              textAlign,
               opacity,
             },
           };
@@ -906,13 +1180,9 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     const file = e.target.files?.[0];
     if (!file || !board) return;
     try {
-      const parsed = JSON.parse(await file.text()) as BoardElement[];
-      const saved = await api.importElements(board.id, parsed, shareToken);
-      setElements(saved);
-      for (const el of saved) {
-        sendWs({ type: "element_upsert", element: el });
-      }
-      showToast(`Imported ${saved.length} element${saved.length === 1 ? "" : "s"}`);
+      const parsed = JSON.parse(await file.text());
+      if (!Array.isArray(parsed)) throw new Error("Expected array");
+      setPendingImport(parsed as BoardElement[]);
     } catch {
       setAlertMessage({
         title: "Invalid JSON File",
@@ -920,6 +1190,37 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
       });
     } finally {
       e.target.value = "";
+    }
+  };
+
+  const executeImport = async (mode: "merge" | "replace") => {
+    if (!pendingImport || !board) return;
+    const toImport = pendingImport;
+    setPendingImport(null);
+    try {
+      if (mode === "replace") {
+        clearBoard(true);
+        sendWs({ type: "board_clear" });
+      }
+      const saved = await api.importElements(board.id, toImport, shareToken);
+      if (mode === "replace") {
+        setElements(saved);
+      } else {
+        const mergedMap = new Map(useBoardStore.getState().elements.map((el) => [el.id, el]));
+        for (const el of saved) mergedMap.set(el.id, el);
+        setElements(Array.from(mergedMap.values()));
+      }
+      for (const el of saved) {
+        sendWs({ type: "element_upsert", element: el });
+      }
+      showToast(
+        `${mode === "replace" ? "Replaced with" : "Merged"} ${saved.length} element${saved.length === 1 ? "" : "s"}`
+      );
+    } catch {
+      setAlertMessage({
+        title: "Import Failed",
+        message: "Could not import elements into this board. Please verify the JSON structure.",
+      });
     }
   };
 
@@ -1173,14 +1474,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
                   title={c.label}
                   onClick={() => {
                     setStrokeColor(c.value);
-                    if (selectedId) {
-                      const target = elements.find((el) => el.id === selectedId);
-                      if (target) {
-                        const updated = { ...target, data: { ...target.data, stroke: c.value } };
-                        upsertElement(updated, true);
-                        sendWs({ type: "element_upsert", element: updated });
-                      }
-                    }
+                    applyStyleToSelection({ stroke: c.value });
                   }}
                   style={{ backgroundColor: c.value }}
                   className={`h-4 w-4 rounded-full border transition ${
@@ -1203,14 +1497,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
                   title={c.label}
                   onClick={() => {
                     setFillColor(c.value);
-                    if (selectedId) {
-                      const target = elements.find((el) => el.id === selectedId);
-                      if (target) {
-                        const updated = { ...target, data: { ...target.data, fill: c.value } };
-                        upsertElement(updated, true);
-                        sendWs({ type: "element_upsert", element: updated });
-                      }
-                    }
+                    applyStyleToSelection({ fill: c.value });
                   }}
                   style={{
                     backgroundColor: c.value === "transparent" ? "#ffffff" : c.value,
@@ -1247,14 +1534,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
                   }
                   onClick={() => {
                     setStrokeWidth(w);
-                    if (selectedId) {
-                      const target = elements.find((el) => el.id === selectedId);
-                      if (target) {
-                        const updated = { ...target, data: { ...target.data, strokeWidth: w } };
-                        upsertElement(updated, true);
-                        sendWs({ type: "element_upsert", element: updated });
-                      }
-                    }
+                    applyStyleToSelection({ strokeWidth: w });
                   }}
                   className={`h-5 rounded-md flex items-center justify-center ${
                     strokeWidth === w ? "bg-indigo-50 text-indigo-600" : "hover:bg-slate-100"
@@ -1274,6 +1554,80 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
 
           <div className="space-y-1 border-t border-slate-100 pt-1.5">
             <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
+              Style
+            </div>
+            <div className="flex gap-1 justify-center">
+              {(["solid", "dashed"] as const).map((styleVal) => (
+                <button
+                  key={styleVal}
+                  aria-label={`Stroke style: ${styleVal}`}
+                  title={styleVal === "solid" ? "Solid line" : "Dashed line"}
+                  onClick={() => {
+                    setStrokeStyle(styleVal);
+                    applyStyleToSelection({ strokeStyle: styleVal });
+                  }}
+                  className={`h-5 w-6 rounded-md flex items-center justify-center ${
+                    strokeStyle === styleVal ? "bg-indigo-50 text-indigo-600" : "text-slate-500 hover:bg-slate-100"
+                  }`}
+                >
+                  <span
+                    className={`w-4 border-t-2 border-current ${
+                      styleVal === "dashed" ? "border-dashed" : "border-solid"
+                    }`}
+                  />
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1 border-t border-slate-100 pt-1.5">
+            <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
+              Text
+            </div>
+            <div className="flex flex-col gap-1 items-center">
+              <button
+                aria-label="Toggle bold text"
+                title="Bold"
+                onClick={() => {
+                  const nextW: "normal" | "bold" = fontWeight === "bold" ? "normal" : "bold";
+                  setFontWeight(nextW);
+                  applyStyleToSelection({ fontWeight: nextW });
+                }}
+                className={`h-5 w-7 rounded-md flex items-center justify-center ${
+                  fontWeight === "bold" ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-100"
+                }`}
+              >
+                <Bold className="h-3 w-3" />
+              </button>
+              <div className="flex gap-0.5">
+                {(
+                  [
+                    { id: "left", icon: AlignLeft },
+                    { id: "center", icon: AlignCenter },
+                    { id: "right", icon: AlignRight },
+                  ] as const
+                ).map(({ id, icon: AlignIcon }) => (
+                  <button
+                    key={id}
+                    aria-label={`Align text ${id}`}
+                    title={`Align ${id}`}
+                    onClick={() => {
+                      setTextAlign(id);
+                      applyStyleToSelection({ textAlign: id });
+                    }}
+                    className={`h-5 w-5 rounded-md flex items-center justify-center ${
+                      textAlign === id ? "bg-indigo-50 text-indigo-600" : "text-slate-500 hover:bg-slate-100"
+                    }`}
+                  >
+                    <AlignIcon className="h-2.5 w-2.5" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-1 border-t border-slate-100 pt-1.5">
+            <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
               Opacity
             </div>
             <div className="flex flex-col gap-0.5">
@@ -1283,14 +1637,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
                   aria-label={`Opacity ${Math.round(op * 100)}%`}
                   onClick={() => {
                     setOpacity(op);
-                    if (selectedId) {
-                      const target = elements.find((el) => el.id === selectedId);
-                      if (target) {
-                        const updated = { ...target, data: { ...target.data, opacity: op } };
-                        upsertElement(updated, true);
-                        sendWs({ type: "element_upsert", element: updated });
-                      }
-                    }
+                    applyStyleToSelection({ opacity: op });
                   }}
                   className={`h-4.5 rounded-md text-[9px] font-medium ${
                     opacity === op ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-100"
@@ -1302,7 +1649,33 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
             </div>
           </div>
 
-          {selectedId && (
+          {(tool === "arrow" || elements.some((el) => selectedIds.includes(el.id) && el.type === "arrow")) && (
+            <div className="space-y-1 border-t border-slate-100 pt-1.5">
+              <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
+                Route
+              </div>
+              <div className="flex flex-col gap-0.5">
+                {(["straight", "elbow", "curved"] as const).map((rt) => (
+                  <button
+                    key={rt}
+                    aria-label={`Arrow routing: ${rt}`}
+                    title={`Arrow ${rt}`}
+                    onClick={() => {
+                      setArrowRouting(rt);
+                      applyStyleToSelection({ routing: rt }, "arrow");
+                    }}
+                    className={`h-4.5 rounded-md text-[9px] font-medium capitalize ${
+                      arrowRouting === rt ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-100"
+                    }`}
+                  >
+                    {rt}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {selectedIds.length > 0 && (
             <div className="border-t border-slate-100 pt-1.5 flex flex-col gap-1 items-center">
               <button
                 onClick={handleDuplicateSelected}
@@ -1313,10 +1686,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
                 <Copy className="h-3.5 w-3.5" />
               </button>
               <button
-                onClick={() => {
-                  deleteElement(selectedId, true);
-                  sendWs({ type: "element_delete", ids: [selectedId] });
-                }}
+                onClick={handleDeleteSelected}
                 aria-label="Delete selected element"
                 title="Delete Selected (Del)"
                 className="rounded-md p-1 text-red-500 hover:bg-red-50 hover:text-red-700"
@@ -1352,15 +1722,32 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
               <span>Eraser</span><span className="text-right font-mono text-slate-800">E</span>
               <span>Undo / Redo</span><span className="text-right font-mono text-slate-800">Ctrl+Z / Y</span>
               <span>Duplicate</span><span className="text-right font-mono text-slate-800">Ctrl+D</span>
+              <span>Group / Ungroup</span><span className="text-right font-mono text-slate-800">Ctrl+G / Shift+G</span>
               <span>Delete Selected</span><span className="text-right font-mono text-slate-800">Del</span>
               <span>Zoom</span><span className="text-right font-mono text-slate-800">Ctrl + / - / 0</span>
+              <span>Fit to Content</span><span className="text-right font-mono text-slate-800">Shift+1</span>
+              <span>Edit Label</span><span className="text-right font-mono text-slate-800">Double-click</span>
             </div>
           </div>
         )}
       </div>
 
+      {/* Minimap */}
+      {showMinimap && elements.length > 0 && <Minimap viewportRef={canvasRef} />}
+
       {/* Zoom Controls */}
       <div className="absolute bottom-3 right-3 z-20 flex items-center gap-0.5 rounded-lg bg-white/95 backdrop-blur-md border border-slate-200/80 px-1.5 py-0.5 shadow-sm">
+        <button
+          onClick={() => setShowMinimap((v) => !v)}
+          aria-label={showMinimap ? "Hide minimap" : "Show minimap"}
+          title={showMinimap ? "Hide Minimap" : "Show Minimap"}
+          className={`p-1 rounded-md ${
+            showMinimap ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-100"
+          }`}
+        >
+          <MapIcon className="h-3 w-3" />
+        </button>
+        <div className="h-3.5 w-px bg-slate-200 mx-0.5" />
         <button
           onClick={() => setCamera((c) => ({ ...c, zoom: Math.max(0.2, Number((c.zoom - 0.1).toFixed(2))) }))}
           aria-label="Zoom out"
@@ -1384,6 +1771,15 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
           className="p-1 text-slate-600 hover:bg-slate-100 rounded-md"
         >
           <Plus className="h-3 w-3" />
+        </button>
+        <div className="h-3.5 w-px bg-slate-200 mx-0.5" />
+        <button
+          onClick={fitToContent}
+          aria-label="Fit to content"
+          title="Fit to Content (Shift+1)"
+          className="p-1 text-slate-600 hover:bg-slate-100 rounded-md"
+        >
+          <Maximize2 className="h-3 w-3" />
         </button>
       </div>
 
@@ -1444,6 +1840,18 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
               y: hit.y,
               value: hit.data.text || "",
               isSticky: hit.type === "sticky",
+            });
+          } else if (hit && (hit.type === "rect" || hit.type === "ellipse" || hit.type === "arrow")) {
+            const b = getElementBounds(hit);
+            const cx = hit.type === "arrow" ? hit.x + hit.width / 2 : b.x + b.w / 2;
+            const cy = hit.type === "arrow" ? hit.y + hit.height / 2 : b.y + b.h / 2;
+            setEditingText({
+              id: hit.id,
+              x: cx - 80 / camera.zoom,
+              y: cy - 20 / camera.zoom,
+              value: hit.data.text || "",
+              isSticky: false,
+              isShapeLabel: true,
             });
           }
         }}
@@ -1509,6 +1917,50 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
           }}
           onCancel={() => setShowClearConfirm(false)}
         />
+      )}
+
+      {pendingImport && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4"
+          onClick={() => setPendingImport(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-slate-100">
+              <h2 className="text-base font-semibold text-slate-900">Import JSON Board</h2>
+            </div>
+            <div className="px-4 py-3.5 text-xs text-slate-600 leading-relaxed">
+              Ready to import <strong>{pendingImport.length}</strong> element
+              {pendingImport.length === 1 ? "" : "s"}. Do you want to merge them with the current
+              board or replace everything on it?
+            </div>
+            <div className="flex items-center justify-end gap-2 px-4 py-3 bg-slate-50 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setPendingImport(null)}
+                className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => executeImport("replace")}
+                className="rounded-xl bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
+              >
+                Replace
+              </button>
+              <button
+                type="button"
+                onClick={() => executeImport("merge")}
+                className="rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+              >
+                Merge
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {alertMessage && (

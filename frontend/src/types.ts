@@ -17,14 +17,25 @@ export interface Point {
   p?: number;
 }
 
+export interface ArrowBinding {
+  elementId: string;
+}
+
 export interface ElementData {
   stroke?: string;
   fill?: string;
   strokeWidth?: number;
+  strokeStyle?: "solid" | "dashed";
   opacity?: number;
   points?: Point[];
   text?: string;
   fontSize?: number;
+  fontWeight?: "normal" | "bold";
+  textAlign?: "left" | "center" | "right";
+  groupId?: string;
+  routing?: "straight" | "elbow" | "curved";
+  startBinding?: ArrowBinding;
+  endBinding?: ArrowBinding;
 }
 
 export interface BoardElement {
