@@ -1461,12 +1461,12 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
 
       {/* Style Properties Bar */}
       {canEdit && (
-        <div className="absolute left-2.5 top-16 max-h-[calc(100vh-6.5rem)] overflow-y-auto z-20 flex flex-col gap-2 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200/80 p-2 shadow-sm">
+        <div className="absolute left-2.5 top-16 max-h-[calc(100vh-7.25rem)] overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden z-20 flex flex-col gap-1.5 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200/80 p-1.5 shadow-sm">
           <div className="space-y-1">
             <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
               Stroke
             </div>
-            <div className="grid grid-cols-2 gap-1">
+            <div className="grid grid-cols-3 gap-1 place-items-center">
               {STROKE_COLORS.map((c) => (
                 <button
                   key={c.value}
@@ -1485,11 +1485,11 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
             </div>
           </div>
 
-          <div className="space-y-1 border-t border-slate-100 pt-1.5">
+          <div className="space-y-1 border-t border-slate-100 pt-1">
             <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
               Fill
             </div>
-            <div className="grid grid-cols-2 gap-1">
+            <div className="grid grid-cols-3 gap-1 place-items-center">
               {FILL_COLORS.map((c) => (
                 <button
                   key={c.value}
@@ -1514,11 +1514,11 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
             </div>
           </div>
 
-          <div className="space-y-1 border-t border-slate-100 pt-1.5">
+          <div className="space-y-1 border-t border-slate-100 pt-1">
             <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
               Size
             </div>
-            <div className="flex flex-col gap-0.5">
+            <div className="grid grid-cols-2 gap-0.5">
               {SIZE_PRESETS.map((w) => (
                 <button
                   key={w}
@@ -1536,7 +1536,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
                     setStrokeWidth(w);
                     applyStyleToSelection({ strokeWidth: w });
                   }}
-                  className={`h-5 rounded-md flex items-center justify-center ${
+                  className={`h-4.5 w-8 rounded-md flex items-center justify-center ${
                     strokeWidth === w ? "bg-indigo-50 text-indigo-600" : "hover:bg-slate-100"
                   }`}
                 >
@@ -1545,14 +1545,14 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
                       height: w,
                       backgroundColor: tool === "eraser" ? "#0f172a" : strokeColor,
                     }}
-                    className="w-6 rounded-full block"
+                    className="w-4.5 rounded-full block"
                   />
                 </button>
               ))}
             </div>
           </div>
 
-          <div className="space-y-1 border-t border-slate-100 pt-1.5">
+          <div className="space-y-1 border-t border-slate-100 pt-1">
             <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
               Style
             </div>
@@ -1566,7 +1566,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
                     setStrokeStyle(styleVal);
                     applyStyleToSelection({ strokeStyle: styleVal });
                   }}
-                  className={`h-5 w-6 rounded-md flex items-center justify-center ${
+                  className={`h-5 w-7 rounded-md flex items-center justify-center ${
                     strokeStyle === styleVal ? "bg-indigo-50 text-indigo-600" : "text-slate-500 hover:bg-slate-100"
                   }`}
                 >
@@ -1580,11 +1580,11 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
             </div>
           </div>
 
-          <div className="space-y-1 border-t border-slate-100 pt-1.5">
+          <div className="space-y-1 border-t border-slate-100 pt-1">
             <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
               Text
             </div>
-            <div className="flex flex-col gap-1 items-center">
+            <div className="grid grid-cols-2 gap-0.5 place-items-center">
               <button
                 aria-label="Toggle bold text"
                 title="Bold"
@@ -1599,76 +1599,81 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
               >
                 <Bold className="h-3 w-3" />
               </button>
-              <div className="flex gap-0.5">
-                {(
-                  [
-                    { id: "left", icon: AlignLeft },
-                    { id: "center", icon: AlignCenter },
-                    { id: "right", icon: AlignRight },
-                  ] as const
-                ).map(({ id, icon: AlignIcon }) => (
-                  <button
-                    key={id}
-                    aria-label={`Align text ${id}`}
-                    title={`Align ${id}`}
-                    onClick={() => {
-                      setTextAlign(id);
-                      applyStyleToSelection({ textAlign: id });
-                    }}
-                    className={`h-5 w-5 rounded-md flex items-center justify-center ${
-                      textAlign === id ? "bg-indigo-50 text-indigo-600" : "text-slate-500 hover:bg-slate-100"
-                    }`}
-                  >
-                    <AlignIcon className="h-2.5 w-2.5" />
-                  </button>
-                ))}
-              </div>
+              {(
+                [
+                  { id: "left", icon: AlignLeft },
+                  { id: "center", icon: AlignCenter },
+                  { id: "right", icon: AlignRight },
+                ] as const
+              ).map(({ id, icon: AlignIcon }) => (
+                <button
+                  key={id}
+                  aria-label={`Align text ${id}`}
+                  title={`Align ${id}`}
+                  onClick={() => {
+                    setTextAlign(id);
+                    applyStyleToSelection({ textAlign: id });
+                  }}
+                  className={`h-5 w-7 rounded-md flex items-center justify-center ${
+                    textAlign === id ? "bg-indigo-50 text-indigo-600" : "text-slate-500 hover:bg-slate-100"
+                  }`}
+                >
+                  <AlignIcon className="h-2.5 w-2.5" />
+                </button>
+              ))}
             </div>
           </div>
 
-          <div className="space-y-1 border-t border-slate-100 pt-1.5">
+          <div className="space-y-1 border-t border-slate-100 pt-1">
             <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
               Opacity
             </div>
-            <div className="flex flex-col gap-0.5">
+            <div className="grid grid-cols-3 gap-0.5">
               {[0.3, 0.65, 1].map((op) => (
                 <button
                   key={op}
                   aria-label={`Opacity ${Math.round(op * 100)}%`}
+                  title={`${Math.round(op * 100)}%`}
                   onClick={() => {
                     setOpacity(op);
                     applyStyleToSelection({ opacity: op });
                   }}
-                  className={`h-4.5 rounded-md text-[9px] font-medium ${
+                  className={`h-4.5 rounded-md text-[8px] font-medium px-0.5 ${
                     opacity === op ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-100"
                   }`}
                 >
-                  {Math.round(op * 100)}%
+                  {Math.round(op * 100)}
                 </button>
               ))}
             </div>
           </div>
 
           {(tool === "arrow" || elements.some((el) => selectedIds.includes(el.id) && el.type === "arrow")) && (
-            <div className="space-y-1 border-t border-slate-100 pt-1.5">
+            <div className="space-y-1 border-t border-slate-100 pt-1">
               <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
                 Route
               </div>
-              <div className="flex flex-col gap-0.5">
-                {(["straight", "elbow", "curved"] as const).map((rt) => (
+              <div className="grid grid-cols-3 gap-0.5">
+                {(
+                  [
+                    { id: "straight", label: "Str" },
+                    { id: "elbow", label: "Elb" },
+                    { id: "curved", label: "Crv" },
+                  ] as const
+                ).map((rt) => (
                   <button
-                    key={rt}
-                    aria-label={`Arrow routing: ${rt}`}
-                    title={`Arrow ${rt}`}
+                    key={rt.id}
+                    aria-label={`Arrow routing: ${rt.id}`}
+                    title={`Arrow ${rt.id}`}
                     onClick={() => {
-                      setArrowRouting(rt);
-                      applyStyleToSelection({ routing: rt }, "arrow");
+                      setArrowRouting(rt.id);
+                      applyStyleToSelection({ routing: rt.id }, "arrow");
                     }}
-                    className={`h-4.5 rounded-md text-[9px] font-medium capitalize ${
-                      arrowRouting === rt ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-100"
+                    className={`h-4.5 rounded-md text-[8px] font-medium px-0.5 ${
+                      arrowRouting === rt.id ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-100"
                     }`}
                   >
-                    {rt}
+                    {rt.label}
                   </button>
                 ))}
               </div>
@@ -1676,7 +1681,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
           )}
 
           {selectedIds.length > 0 && (
-            <div className="border-t border-slate-100 pt-1.5 flex flex-col gap-1 items-center">
+            <div className="border-t border-slate-100 pt-1 flex gap-1 justify-center">
               <button
                 onClick={handleDuplicateSelected}
                 aria-label="Duplicate selected element"
