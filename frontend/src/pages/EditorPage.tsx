@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { api, buildWsUrl } from "../api/client";
 import { exportJSON, exportPNG, exportSVG } from "../canvas/export";
+import { eraseLineAt, erasePenStrokeAt } from "../canvas/eraser";
 import { drawElement, drawGrid, drawRemoteCursors, hitTest } from "../canvas/renderer";
 import { ConfirmModal } from "../components/ConfirmModal";
 import { PromptModal } from "../components/PromptModal";
@@ -105,6 +106,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
 
   const isPanningRef = useRef(false);
   const isErasingRef = useRef(false);
+  const lastErasePosRef = useRef<{ x: number; y: number } | null>(null);
   const eraseSnapshotRef = useRef<BoardElement[] | null>(null);
   const spaceDownRef = useRef(false);
   const panStartRef = useRef({ x: 0, y: 0, camX: 0, camY: 0 });
@@ -429,56 +431,66 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     y: sy / camera.zoom - camera.y,
   });
 
-  const eraseAt = (wx: number, wy: number) => {
+  const eraseCircle = (wx: number, wy: number) => {
     const radius = 10 / camera.zoom;
-    let current = useBoardStore.getState().elements;
+    const current = useBoardStore.getState().elements;
     let changed = false;
+    const next: BoardElement[] = [];
 
-    for (let guard = 0; guard < 20; guard++) {
-      const hit = hitTest(current, wx, wy, radius);
-      if (!hit) break;
-      changed = true;
-
-      if (hit.type === "pen" && hit.data.points && hit.data.points.length > 0) {
-        const threshold = radius + (hit.data.strokeWidth || 2) / 2;
-        const runs: Array<Array<{ x: number; y: number }>> = [];
-        let activeRun: Array<{ x: number; y: number }> = [];
-
-        for (const p of hit.data.points) {
-          if (Math.hypot(p.x - wx, p.y - wy) > threshold) {
-            activeRun.push(p);
-          } else {
-            if (activeRun.length >= 2) runs.push(activeRun);
-            activeRun = [];
-          }
-        }
-        if (activeRun.length >= 2 || (hit.data.points.length === 1 && activeRun.length === 1)) {
-          runs.push(activeRun);
-        }
-
-        const idx = current.findIndex((el) => el.id === hit.id);
-        if (runs.length === 0) {
-          current = current.filter((el) => el.id !== hit.id);
+    for (const el of current) {
+      if (el.type === "pen") {
+        const result = erasePenStrokeAt(el, wx, wy, radius, generateId);
+        if (result === null) {
+          next.push(el);
         } else {
-          const replacements: BoardElement[] = runs.map((pts, rIdx) => ({
-            ...hit,
-            id: rIdx === 0 ? hit.id : generateId(),
-            x: pts[0].x,
-            y: pts[0].y,
-            data: { ...hit.data, points: pts },
-          }));
-          current = [...current.slice(0, idx), ...replacements, ...current.slice(idx + 1)];
+          changed = true;
+          next.push(...result);
         }
+        continue;
+      }
+
+      if (el.type === "line") {
+        const result = eraseLineAt(el, wx, wy, radius, generateId);
+        if (result === null) {
+          next.push(el);
+        } else {
+          changed = true;
+          next.push(...result);
+        }
+        continue;
+      }
+
+      if (hitTest([el], wx, wy, radius)) {
+        changed = true;
       } else {
-        current = current.filter((el) => el.id !== hit.id);
+        next.push(el);
       }
     }
 
     if (changed) {
-      setElements(current);
-      if (selectedId && !current.some((el) => el.id === selectedId)) {
+      setElements(next);
+      const curSelected = useBoardStore.getState().selectedId;
+      if (curSelected && !next.some((el) => el.id === curSelected)) {
         setSelectedId(null);
       }
+    }
+  };
+
+  const eraseAt = (wx: number, wy: number) => {
+    const last = lastErasePosRef.current;
+    lastErasePosRef.current = { x: wx, y: wy };
+    if (!last) {
+      eraseCircle(wx, wy);
+      return;
+    }
+
+    const radius = 10 / camera.zoom;
+    const dist = Math.hypot(wx - last.x, wy - last.y);
+    const step = Math.max(1, radius * 0.4);
+    const steps = Math.max(1, Math.ceil(dist / step));
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      eraseCircle(last.x + (wx - last.x) * t, last.y + (wy - last.y) * t);
     }
   };
 
@@ -539,6 +551,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     if (tool === "eraser") {
       e.currentTarget.setPointerCapture(e.pointerId);
       isErasingRef.current = true;
+      lastErasePosRef.current = null;
       eraseSnapshotRef.current = useBoardStore.getState().elements;
       eraseAt(world.x, world.y);
       return;
@@ -693,14 +706,26 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     const active = drawingElRef.current;
     if (active) {
       if (active.type === "pen") {
-        const nextPt = {
-          x: world.x,
-          y: world.y,
-          ...(e.pointerType === "pen" && e.pressure > 0
-            ? { p: Number(e.pressure.toFixed(2)) }
-            : {}),
-        };
-        active.data.points = [...(active.data.points || []), nextPt];
+        if (!active.data.points) active.data.points = [];
+        const nativeEvents =
+          typeof e.nativeEvent.getCoalescedEvents === "function"
+            ? e.nativeEvent.getCoalescedEvents()
+            : [];
+        const samples = nativeEvents.length > 0 ? nativeEvents : [e.nativeEvent];
+        for (const ev of samples) {
+          const ptWorld = screenToWorld(ev.clientX - rect.left, ev.clientY - rect.top);
+          const prev = active.data.points[active.data.points.length - 1];
+          if (prev && Math.hypot(ptWorld.x - prev.x, ptWorld.y - prev.y) < 0.25) {
+            continue;
+          }
+          active.data.points.push({
+            x: ptWorld.x,
+            y: ptWorld.y,
+            ...(ev.pointerType === "pen" && ev.pressure > 0
+              ? { p: Number(ev.pressure.toFixed(2)) }
+              : {}),
+          });
+        }
       } else {
         active.width = world.x - active.x;
         active.height = world.y - active.y;
@@ -717,6 +742,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     }
     if (isErasingRef.current) {
       isErasingRef.current = false;
+      lastErasePosRef.current = null;
       const prev = eraseSnapshotRef.current;
       eraseSnapshotRef.current = null;
       if (prev) {
