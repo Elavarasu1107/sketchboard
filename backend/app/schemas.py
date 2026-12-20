@@ -1,74 +1,34 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, Field
 
 
-# --- Auth & User Schemas ---
-
-class UserRegister(BaseModel):
-    username: str = Field(min_length=3, max_length=50, pattern=r"^[a-zA-Z0-9_.-]+$")
-    email: EmailStr
-    password: str = Field(min_length=6, max_length=128)
-
-
-class UserLogin(BaseModel):
-    username: str
-    password: str
-
+# --- IAM User Schema ---
 
 class UserOut(BaseModel):
     id: str
-    username: str
-    email: str
-    created_at: datetime
-
-    model_config = {"from_attributes": True}
-
-
-class UserSearchOut(BaseModel):
-    id: str
-    username: str
-    email: str
-
-    model_config = {"from_attributes": True}
-
-
-class UserUpdate(BaseModel):
-    username: str | None = Field(default=None, min_length=3, max_length=50, pattern=r"^[a-zA-Z0-9_.-]+$")
-    email: EmailStr | None = None
-
-
-class PasswordChange(BaseModel):
-    current_password: str
-    new_password: str = Field(min_length=6, max_length=128)
-
-
-class AccountDelete(BaseModel):
-    password: str
-
-
-class TokenOut(BaseModel):
-    access_token: str
-    token_type: str = "bearer"
-    user: UserOut
+    org_id: str
+    app_id: str
+    is_platform_admin: bool = False
+    roles: list[str] = Field(default_factory=list)
 
 
 # --- Board & Collaborator Schemas ---
 
 class CollaboratorAdd(BaseModel):
-    username_or_email: str
+    user_id: str = Field(min_length=1, max_length=64)
     role: Literal["viewer", "editor"] = "editor"
 
 
 class OwnershipTransfer(BaseModel):
-    new_owner_id: str
+    new_owner_id: str = Field(min_length=1, max_length=64)
 
 
 class CollaboratorOut(BaseModel):
     user_id: str
     username: str
-    email: str
+    email: str = ""
     role: str
 
 

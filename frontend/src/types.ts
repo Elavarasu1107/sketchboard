@@ -53,9 +53,12 @@ export interface BoardElement {
 
 export interface User {
   id: string;
+  org_id: string;
+  app_id: string;
+  is_platform_admin: boolean;
+  roles: string[];
   username: string;
   email: string;
-  created_at: string;
 }
 
 export interface Collaborator {

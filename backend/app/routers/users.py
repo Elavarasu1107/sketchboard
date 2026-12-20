@@ -1,156 +1,111 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel
 
-from app.auth import (
-    create_access_token,
-    get_current_user,
-    hash_password_async,
-    verify_password_async,
-)
-from app.database import get_db
-from app.models import User
-from app.schemas import (
-    AccountDelete,
-    PasswordChange,
-    TokenOut,
-    UserLogin,
-    UserOut,
-    UserRegister,
-    UserSearchOut,
-    UserUpdate,
-)
+from app.auth import IAMUser, get_current_user
+from app.config import settings
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
-@router.post("/register", response_model=TokenOut, status_code=status.HTTP_201_CREATED)
-async def register(payload: UserRegister, db: AsyncSession = Depends(get_db)):
-    existing = await db.execute(
-        select(User).where(or_(User.username == payload.username, User.email == payload.email))
-    )
-    if existing.scalar_one_or_none():
+class RegisterIn(BaseModel):
+    display_name: str = ""
+    email: str
+    password: str
+
+
+class LoginIn(BaseModel):
+    email: str
+    password: str
+    device_info: str = "Sketchboard Web"
+
+
+class RefreshIn(BaseModel):
+    refresh_token: str
+
+
+async def _forward_iam(
+    method: str,
+    path: str,
+    *,
+    json_body: dict | None = None,
+    auth_header: str | None = None,
+) -> dict:
+    url = f"{settings.IAM_API_URL.rstrip('/')}{path}"
+    headers: dict[str, str] = {}
+    if auth_header:
+        headers["Authorization"] = auth_header
+
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.request(method, url, json=json_body, headers=headers)
+    except httpx.RequestError as exc:
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Username or email already registered",
-        )
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"IAM service unavailable: {exc.__class__.__name__}",
+        ) from exc
 
-    user = User(
-        username=payload.username,
-        email=payload.email,
-        hashed_password=await hash_password_async(payload.password),
+    if resp.status_code >= 400:
+        try:
+            detail = resp.json().get("detail", resp.text)
+        except ValueError:
+            detail = resp.text or "IAM request failed"
+        raise HTTPException(status_code=resp.status_code, detail=detail)
+
+    return resp.json()
+
+
+@router.post("/register", status_code=status.HTTP_201_CREATED)
+async def register(payload: RegisterIn):
+    return await _forward_iam(
+        "POST",
+        "/auth/register",
+        json_body={
+            "email": payload.email,
+            "password": payload.password,
+            "display_name": payload.display_name,
+            "org_slug": settings.IAM_ORG_SLUG,
+        },
     )
-    db.add(user)
-    await db.commit()
-    await db.refresh(user)
-
-    token = create_access_token(user.id, user.username)
-    return TokenOut(access_token=token, user=UserOut.model_validate(user))
 
 
-@router.post("/login", response_model=TokenOut)
-async def login(payload: UserLogin, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(
-        select(User).where(or_(User.username == payload.username, User.email == payload.username))
+@router.post("/login")
+async def login(payload: LoginIn):
+    return await _forward_iam(
+        "POST",
+        "/auth/login",
+        json_body={
+            "email": payload.email,
+            "password": payload.password,
+            "org_slug": settings.IAM_ORG_SLUG,
+            "client_id": settings.IAM_APP_CLIENT_ID,
+            "device_info": payload.device_info,
+        },
     )
-    user = result.scalar_one_or_none()
-    if not user or not await verify_password_async(payload.password, user.hashed_password):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid username or password",
-        )
-
-    token = create_access_token(user.id, user.username)
-    return TokenOut(access_token=token, user=UserOut.model_validate(user))
 
 
-@router.get("/me", response_model=UserOut)
-async def me(current_user: User = Depends(get_current_user)):
-    return UserOut.model_validate(current_user)
-
-
-@router.patch("/me", response_model=UserOut)
-async def update_me(
-    payload: UserUpdate,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    if payload.username is not None and payload.username != current_user.username:
-        clash = await db.execute(
-            select(User).where(User.username == payload.username, User.id != current_user.id)
-        )
-        if clash.scalar_one_or_none():
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Username already taken",
-            )
-        current_user.username = payload.username
-
-    if payload.email is not None and payload.email != current_user.email:
-        clash = await db.execute(
-            select(User).where(User.email == payload.email, User.id != current_user.id)
-        )
-        if clash.scalar_one_or_none():
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Email already registered",
-            )
-        current_user.email = payload.email
-
-    await db.commit()
-    await db.refresh(current_user)
-    return UserOut.model_validate(current_user)
-
-
-@router.post("/change-password")
-async def change_password(
-    payload: PasswordChange,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    if not await verify_password_async(payload.current_password, current_user.hashed_password):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Current password is incorrect",
-        )
-    current_user.hashed_password = await hash_password_async(payload.new_password)
-    await db.commit()
-    return {"detail": "Password updated"}
-
-
-@router.delete("/me", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_me(
-    payload: AccountDelete,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    if not await verify_password_async(payload.password, current_user.hashed_password):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect password",
-        )
-    await db.delete(current_user)
-    await db.commit()
-
-
-@router.get("/users/search", response_model=list[UserSearchOut])
-async def search_users(
-    q: str = Query(default="", max_length=100),
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    term = q.strip()
-    if len(term) < 3:
-        return []
-    pattern = f"%{term}%"
-    stmt = (
-        select(User)
-        .where(
-            User.id != current_user.id,
-            or_(User.username.ilike(pattern), User.email.ilike(pattern)),
-        )
-        .order_by(User.username.asc())
-        .limit(10)
+@router.post("/refresh")
+async def refresh(payload: RefreshIn):
+    return await _forward_iam(
+        "POST",
+        "/auth/refresh",
+        json_body={"refresh_token": payload.refresh_token},
     )
-    result = await db.execute(stmt)
-    return [UserSearchOut.model_validate(u) for u in result.scalars().all()]
+
+
+@router.post("/logout")
+async def logout(request: Request):
+    return await _forward_iam(
+        "POST",
+        "/auth/logout",
+        auth_header=request.headers.get("Authorization"),
+    )
+
+
+@router.get("/me")
+async def me(request: Request, _current_user: IAMUser = Depends(get_current_user)):
+    return await _forward_iam(
+        "GET",
+        "/auth/me",
+        auth_header=request.headers.get("Authorization"),
+    )

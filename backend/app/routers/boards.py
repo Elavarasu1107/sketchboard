@@ -3,9 +3,9 @@ from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.auth import get_current_user, get_optional_user
+from app.auth import IAMUser, get_current_user, get_optional_user
 from app.database import get_db
-from app.models import Board, BoardCollaborator, BoardElement, BoardRole, PublicAccess, User
+from app.models import Board, BoardCollaborator, BoardElement, BoardRole, PublicAccess
 from app.schemas import (
     BoardCreate,
     BoardDetailOut,
@@ -22,7 +22,7 @@ router = APIRouter(prefix="/api/boards", tags=["boards"])
 
 async def resolve_board_access(
     board: Board,
-    user: User | None,
+    user: IAMUser | None,
     share_token: str | None = None,
 ) -> str | None:
     if user and board.owner_id == user.id:
@@ -36,12 +36,16 @@ async def resolve_board_access(
     return None
 
 
+def _short_user_label(user_id: str) -> str:
+    return user_id[:8]
+
+
 def to_board_out(board: Board, role: str) -> BoardOut:
     return BoardOut(
         id=board.id,
         name=board.name,
         owner_id=board.owner_id,
-        owner_username=board.owner.username,
+        owner_username=_short_user_label(board.owner_id),
         share_token=board.share_token,
         public_access=board.public_access,
         role=role,
@@ -52,14 +56,14 @@ def to_board_out(board: Board, role: str) -> BoardOut:
 
 @router.get("", response_model=list[BoardOut])
 async def list_boards(
-    current_user: User = Depends(get_current_user),
+    current_user: IAMUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     stmt = (
         select(Board)
         .outerjoin(BoardCollaborator, Board.id == BoardCollaborator.board_id)
         .where(or_(Board.owner_id == current_user.id, BoardCollaborator.user_id == current_user.id))
-        .options(selectinload(Board.owner), selectinload(Board.collaborators))
+        .options(selectinload(Board.collaborators))
         .distinct()
         .order_by(Board.updated_at.desc())
     )
@@ -77,7 +81,7 @@ async def list_boards(
 @router.post("", response_model=BoardOut, status_code=status.HTTP_201_CREATED)
 async def create_board(
     payload: BoardCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: IAMUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     board = Board(name=payload.name, owner_id=current_user.id)
@@ -88,7 +92,7 @@ async def create_board(
     stmt = (
         select(Board)
         .where(Board.id == board.id)
-        .options(selectinload(Board.owner), selectinload(Board.collaborators))
+        .options(selectinload(Board.collaborators))
     )
     result = await db.execute(stmt)
     board = result.scalar_one()
@@ -99,16 +103,13 @@ async def create_board(
 async def get_board(
     board_id: str,
     share_token: str | None = Query(default=None),
-    current_user: User | None = Depends(get_optional_user),
+    current_user: IAMUser | None = Depends(get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     stmt = (
         select(Board)
         .where(Board.id == board_id)
-        .options(
-            selectinload(Board.owner),
-            selectinload(Board.collaborators).selectinload(BoardCollaborator.user),
-        )
+        .options(selectinload(Board.collaborators))
     )
     result = await db.execute(stmt)
     board = result.scalar_one_or_none()
@@ -130,8 +131,8 @@ async def get_board(
     collaborators = [
         CollaboratorOut(
             user_id=c.user_id,
-            username=c.user.username,
-            email=c.user.email,
+            username=_short_user_label(c.user_id),
+            email="",
             role=c.role,
         )
         for c in board.collaborators
@@ -148,13 +149,13 @@ async def get_board(
 async def update_board(
     board_id: str,
     payload: BoardUpdate,
-    current_user: User = Depends(get_current_user),
+    current_user: IAMUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     stmt = (
         select(Board)
         .where(Board.id == board_id)
-        .options(selectinload(Board.owner), selectinload(Board.collaborators))
+        .options(selectinload(Board.collaborators))
     )
     result = await db.execute(stmt)
     board = result.scalar_one_or_none()
@@ -176,7 +177,7 @@ async def update_board(
 @router.delete("/{board_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_board(
     board_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: IAMUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     result = await db.execute(select(Board).where(Board.id == board_id))
@@ -194,7 +195,7 @@ async def delete_board(
 async def add_collaborator(
     board_id: str,
     payload: CollaboratorAdd,
-    current_user: User = Depends(get_current_user),
+    current_user: IAMUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     result = await db.execute(select(Board).where(Board.id == board_id))
@@ -204,34 +205,27 @@ async def add_collaborator(
     if board.owner_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only owner can manage collaborators")
 
-    user_res = await db.execute(
-        select(User).where(
-            or_(User.username == payload.username_or_email, User.email == payload.username_or_email)
-        )
-    )
-    target_user = user_res.scalar_one_or_none()
-    if not target_user:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-    if target_user.id == current_user.id:
+    target_user_id = payload.user_id.strip()
+    if target_user_id == current_user.id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Owner is already on the board")
 
     existing_res = await db.execute(
         select(BoardCollaborator).where(
-            BoardCollaborator.board_id == board_id, BoardCollaborator.user_id == target_user.id
+            BoardCollaborator.board_id == board_id, BoardCollaborator.user_id == target_user_id
         )
     )
     collab = existing_res.scalar_one_or_none()
     if collab:
         collab.role = payload.role
     else:
-        collab = BoardCollaborator(board_id=board_id, user_id=target_user.id, role=payload.role)
+        collab = BoardCollaborator(board_id=board_id, user_id=target_user_id, role=payload.role)
         db.add(collab)
 
     await db.commit()
     return CollaboratorOut(
-        user_id=target_user.id,
-        username=target_user.username,
-        email=target_user.email,
+        user_id=target_user_id,
+        username=_short_user_label(target_user_id),
+        email="",
         role=collab.role,
     )
 
@@ -240,7 +234,7 @@ async def add_collaborator(
 async def remove_collaborator(
     board_id: str,
     user_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: IAMUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     result = await db.execute(select(Board).where(Board.id == board_id))
@@ -265,7 +259,7 @@ async def remove_collaborator(
 async def transfer_ownership(
     board_id: str,
     payload: OwnershipTransfer,
-    current_user: User = Depends(get_current_user),
+    current_user: IAMUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     stmt = (
@@ -279,32 +273,25 @@ async def transfer_ownership(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Board not found")
     if board.owner_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only owner can transfer ownership")
-    if payload.new_owner_id == current_user.id:
+    new_owner_id = payload.new_owner_id.strip()
+    if new_owner_id == current_user.id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You are already the owner")
-
-    target_res = await db.execute(select(User).where(User.id == payload.new_owner_id))
-    new_owner = target_res.scalar_one_or_none()
-    if not new_owner:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target user not found")
 
     await db.execute(
         delete(BoardCollaborator).where(
             BoardCollaborator.board_id == board_id,
-            BoardCollaborator.user_id == new_owner.id,
+            BoardCollaborator.user_id == new_owner_id,
         )
     )
     db.add(BoardCollaborator(board_id=board_id, user_id=current_user.id, role=BoardRole.EDITOR.value))
-    board.owner_id = new_owner.id
+    board.owner_id = new_owner_id
     await db.commit()
     db.expire_all()
 
     refreshed = await db.execute(
         select(Board)
         .where(Board.id == board_id)
-        .options(
-            selectinload(Board.owner),
-            selectinload(Board.collaborators).selectinload(BoardCollaborator.user),
-        )
+        .options(selectinload(Board.collaborators))
     )
     updated_board = refreshed.scalar_one()
 
@@ -317,8 +304,8 @@ async def transfer_ownership(
     collaborators = [
         CollaboratorOut(
             user_id=c.user_id,
-            username=c.user.username,
-            email=c.user.email,
+            username=_short_user_label(c.user_id),
+            email="",
             role=c.role,
         )
         for c in updated_board.collaborators
@@ -335,7 +322,7 @@ async def import_elements(
     board_id: str,
     elements: list[BoardElementSchema],
     share_token: str | None = Query(default=None),
-    current_user: User | None = Depends(get_optional_user),
+    current_user: IAMUser | None = Depends(get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     stmt = (

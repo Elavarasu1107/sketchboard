@@ -1,20 +1,84 @@
 import type { Board, BoardDetail, BoardElement, Collaborator, User } from "../types";
 
 const TOKEN_KEY = "whiteboard_token";
+const REFRESH_KEY = "whiteboard_refresh_token";
+export const IAM_PROFILE_URL = "http://192.168.10.2:8011/profile";
+
+interface IAMTokenResponse {
+  access_token: string;
+  refresh_token: string;
+  token_type: string;
+  expires_in: number;
+}
+
+interface IAMMeResponse {
+  user_id: string;
+  email: string;
+  org_id: string;
+  app_id: string;
+  is_platform_admin: boolean;
+  roles: string[];
+}
+
+let refreshPromise: Promise<string | null> | null = null;
 
 export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
 }
 
-export function setToken(token: string | null): void {
+export function getRefreshToken(): string | null {
+  return localStorage.getItem(REFRESH_KEY);
+}
+
+export function setToken(token: string | null, refreshToken?: string | null): void {
   if (token) {
     localStorage.setItem(TOKEN_KEY, token);
   } else {
     localStorage.removeItem(TOKEN_KEY);
   }
+  if (refreshToken !== undefined) {
+    if (refreshToken) {
+      localStorage.setItem(REFRESH_KEY, refreshToken);
+    } else {
+      localStorage.removeItem(REFRESH_KEY);
+    }
+  }
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+export function clearTokens(): void {
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(REFRESH_KEY);
+}
+
+async function tryRefresh(): Promise<string | null> {
+  if (refreshPromise) return refreshPromise;
+  const rt = getRefreshToken();
+  if (!rt) return null;
+
+  refreshPromise = (async () => {
+    try {
+      const res = await fetch("/api/auth/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: rt }),
+      });
+      if (!res.ok) {
+        clearTokens();
+        return null;
+      }
+      const tokens = (await res.json()) as IAMTokenResponse;
+      setToken(tokens.access_token, tokens.refresh_token);
+      return tokens.access_token;
+    } catch {
+      return null;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+  return refreshPromise;
+}
+
+async function request<T>(path: string, options: RequestInit = {}, retried = false): Promise<T> {
   const token = getToken();
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -25,6 +89,13 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   }
 
   const res = await fetch(path, { ...options, headers });
+  if (res.status === 401 && !retried && !path.startsWith("/api/auth/login") && !path.startsWith("/api/auth/refresh")) {
+    const nextToken = await tryRefresh();
+    if (nextToken) {
+      return request<T>(path, options, true);
+    }
+  }
+
   if (!res.ok) {
     let detail = `Request failed (${res.status})`;
     try {
@@ -42,43 +113,51 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   return res.json();
 }
 
+function toUser(me: IAMMeResponse): User {
+  return {
+    id: me.user_id,
+    org_id: me.org_id,
+    app_id: me.app_id,
+    is_platform_admin: me.is_platform_admin,
+    roles: me.roles,
+    email: me.email,
+    username: me.email.split("@")[0] || me.user_id.slice(0, 8),
+  };
+}
+
 export const api = {
-  register: (username: string, email: string, password: string) =>
-    request<{ access_token: string; user: User }>("/api/auth/register", {
+  register: async (display_name: string, email: string, password: string) => {
+    await request("/api/auth/register", {
       method: "POST",
-      body: JSON.stringify({ username, email, password }),
-    }),
+      body: JSON.stringify({ display_name, email, password }),
+    });
+    return api.login(email, password);
+  },
 
-  login: (username: string, password: string) =>
-    request<{ access_token: string; user: User }>("/api/auth/login", {
+  login: async (email: string, password: string) => {
+    const tokens = await request<IAMTokenResponse>("/api/auth/login", {
       method: "POST",
-      body: JSON.stringify({ username, password }),
-    }),
+      body: JSON.stringify({ email, password, device_info: "Sketchboard Web" }),
+    });
+    setToken(tokens.access_token, tokens.refresh_token);
+    const user = await api.me();
+    return { access_token: tokens.access_token, user };
+  },
 
-  me: () => request<User>("/api/auth/me"),
+  logout: async () => {
+    try {
+      await request("/api/auth/logout", { method: "POST" });
+    } catch {
+      // ignore
+    } finally {
+      clearTokens();
+    }
+  },
 
-  updateMe: (payload: { username?: string; email?: string }) =>
-    request<User>("/api/auth/me", {
-      method: "PATCH",
-      body: JSON.stringify(payload),
-    }),
-
-  changePassword: (current_password: string, new_password: string) =>
-    request<{ detail: string }>("/api/auth/change-password", {
-      method: "POST",
-      body: JSON.stringify({ current_password, new_password }),
-    }),
-
-  deleteMe: (password: string) =>
-    request<void>("/api/auth/me", {
-      method: "DELETE",
-      body: JSON.stringify({ password }),
-    }),
-
-  searchUsers: (q: string) =>
-    request<Array<{ id: string; username: string; email: string }>>(
-      `/api/auth/users/search?q=${encodeURIComponent(q)}`
-    ),
+  me: async () => {
+    const me = await request<IAMMeResponse>("/api/auth/me");
+    return toUser(me);
+  },
 
   listBoards: () => request<Board[]>("/api/boards"),
 
@@ -102,10 +181,10 @@ export const api = {
   deleteBoard: (boardId: string) =>
     request<void>(`/api/boards/${boardId}`, { method: "DELETE" }),
 
-  addCollaborator: (boardId: string, username_or_email: string, role: "viewer" | "editor") =>
+  addCollaborator: (boardId: string, user_id: string, role: "viewer" | "editor") =>
     request<Collaborator>(`/api/boards/${boardId}/collaborators`, {
       method: "POST",
-      body: JSON.stringify({ username_or_email, role }),
+      body: JSON.stringify({ user_id, role }),
     }),
 
   removeCollaborator: (boardId: string, userId: string) =>

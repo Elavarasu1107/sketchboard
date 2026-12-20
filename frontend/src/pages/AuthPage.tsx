@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Eye, EyeOff, PenTool } from "lucide-react";
-import { api, setToken } from "../api/client";
+import { api } from "../api/client";
 import type { User } from "../types";
 
 interface AuthPageProps {
@@ -9,7 +9,7 @@ interface AuthPageProps {
 
 export function AuthPage({ onAuth }: AuthPageProps) {
   const [mode, setMode] = useState<"login" | "register">("login");
-  const [username, setUsername] = useState("");
+  const [displayName, setDisplayName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -19,13 +19,27 @@ export function AuthPage({ onAuth }: AuthPageProps) {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setError("Please enter a valid email address.");
+      return;
+    }
+    if (!password || (mode === "register" && password.length < 10)) {
+      setError(
+        mode === "register"
+          ? "Password must be at least 10 characters."
+          : "Password is required."
+      );
+      return;
+    }
+
     setLoading(true);
     try {
       const res =
         mode === "login"
-          ? await api.login(username.trim(), password)
-          : await api.register(username.trim(), email.trim(), password);
-      setToken(res.access_token);
+          ? await api.login(trimmedEmail, password)
+          : await api.register(displayName.trim(), trimmedEmail, password);
       onAuth(res.user);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Authentication failed");
@@ -43,7 +57,7 @@ export function AuthPage({ onAuth }: AuthPageProps) {
           </div>
           <div>
             <h1 className="text-lg font-bold text-slate-900">Sketchboard</h1>
-            <p className="text-xs text-slate-500">Real-time collaborative infinite canvas</p>
+            <p className="text-xs text-slate-500">Sign in with your IAM account</p>
           </div>
         </div>
 
@@ -80,42 +94,36 @@ export function AuthPage({ onAuth }: AuthPageProps) {
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
-              {mode === "login" ? "Username or Email" : "Username"}
-            </label>
-            <input
-              type="text"
-              required
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder={mode === "login" ? "alice or alice@example.com" : "alice"}
-              className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm focus:border-indigo-500 focus:outline-none"
-            />
-          </div>
-
+        <form onSubmit={handleSubmit} noValidate className="space-y-4">
           {mode === "register" && (
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Email</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Display Name</label>
               <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="alice@example.com"
+                type="text"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="Alice"
                 className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm focus:border-indigo-500 focus:outline-none"
               />
             </div>
           )}
 
           <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Email</label>
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="alice@example.com"
+              className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
+
+          <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">Password</label>
             <div className="relative">
               <input
                 type={showPassword ? "text" : "password"}
-                required
-                minLength={6}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"

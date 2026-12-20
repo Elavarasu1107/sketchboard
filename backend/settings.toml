@@ -1,11 +1,16 @@
 [default]
 APP_NAME = "Sketchboard API"
-JWT_ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 1440
+IAM_API_URL = "http://iam-backend:8000/api/v1"
+IAM_JWKS_URL = "http://iam-backend:8000/.well-known/jwks.json"
+IAM_ISSUER = "urn:iam:7d1c49cc-aa2f-4883-b469-7181dce9f0df"
+IAM_ORG_SLUG = "sketchboard"
+IAM_APP_CLIENT_ID = "cli_4ee6914d159fc86a"
+IAM_ALGORITHM = "EdDSA"
 CORS_ORIGINS = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
     "http://localhost:3000",
+    "http://192.168.10.2:8010",
 ]
 REDIS_ENABLED = true
 REDIS_DB = 12

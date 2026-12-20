@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, getToken, setToken } from "./api/client";
+import { api, clearTokens, getToken } from "./api/client";
 import { AuthPage } from "./pages/AuthPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { EditorPage } from "./pages/EditorPage";
@@ -27,7 +27,7 @@ export function App() {
     api
       .me()
       .then((u) => setUser(u))
-      .catch(() => setToken(null))
+      .catch(() => clearTokens())
       .finally(() => setCheckingAuth(false));
   }, []);
 
@@ -49,7 +49,8 @@ export function App() {
   };
 
   const handleLogout = () => {
-    setToken(null);
+    api.logout().catch(() => {});
+    clearTokens();
     setUser(null);
     goDashboard();
   };

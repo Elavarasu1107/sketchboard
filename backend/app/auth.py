@@ -1,57 +1,65 @@
-import asyncio
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass
 
-import bcrypt
 import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from jwt import PyJWKClient
 
 from app.config import settings
-from app.database import get_db
-from app.models import User
 
 bearer_scheme = HTTPBearer(auto_error=False)
+_jwks_client: PyJWKClient | None = None
 
 
-def hash_password(password: str) -> str:
-    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+@dataclass(frozen=True, slots=True)
+class IAMUser:
+    id: str
+    org_id: str
+    app_id: str
+    session_id: str
+    is_platform_admin: bool
+    roles: frozenset[str]
+
+    @property
+    def username(self) -> str:
+        return self.id[:8]
 
 
-def verify_password(password: str, hashed: str) -> bool:
-    return bcrypt.checkpw(password.encode("utf-8"), hashed.encode("utf-8"))
-
-
-async def hash_password_async(password: str) -> str:
-    return await asyncio.to_thread(hash_password, password)
-
-
-async def verify_password_async(password: str, hashed: str) -> bool:
-    return await asyncio.to_thread(verify_password, password, hashed)
-
-
-def create_access_token(user_id: str, username: str) -> str:
-    expire = datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
-    payload = {
-        "sub": user_id,
-        "username": username,
-        "exp": expire,
-    }
-    return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+def _get_jwks_client() -> PyJWKClient:
+    global _jwks_client
+    if _jwks_client is None:
+        _jwks_client = PyJWKClient(settings.IAM_JWKS_URL)
+    return _jwks_client
 
 
 def decode_access_token(token: str) -> dict | None:
     try:
-        return jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])
-    except jwt.PyJWTError:
+        signing_key = _get_jwks_client().get_signing_key_from_jwt(token)
+        return jwt.decode(
+            token,
+            signing_key.key,
+            algorithms=[settings.IAM_ALGORITHM],
+            issuer=settings.IAM_ISSUER,
+            options={"require": ["sub", "org_id", "app_id", "sid", "exp", "iat", "iss"]},
+        )
+    except Exception:
         return None
+
+
+def _claims_to_user(payload: dict) -> IAMUser:
+    return IAMUser(
+        id=str(payload["sub"]),
+        org_id=str(payload["org_id"]),
+        app_id=str(payload["app_id"]),
+        session_id=str(payload["sid"]),
+        is_platform_admin=bool(payload.get("is_platform_admin", False)),
+        roles=frozenset(payload.get("roles", [])),
+    )
 
 
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
-    db: AsyncSession = Depends(get_db),
-) -> User:
+) -> IAMUser:
     if not credentials:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -61,26 +69,17 @@ async def get_current_user(
     if not payload or not payload.get("sub"):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired token",
+            detail="Invalid or expired IAM token",
         )
-    result = await db.execute(select(User).where(User.id == payload["sub"]))
-    user = result.scalar_one_or_none()
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User not found",
-        )
-    return user
+    return _claims_to_user(payload)
 
 
 async def get_optional_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
-    db: AsyncSession = Depends(get_db),
-) -> User | None:
+) -> IAMUser | None:
     if not credentials:
         return None
     payload = decode_access_token(credentials.credentials)
     if not payload or not payload.get("sub"):
         return None
-    result = await db.execute(select(User).where(User.id == payload["sub"]))
-    return result.scalar_one_or_none()
+    return _claims_to_user(payload)

@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Check, Copy, Crown, Link2, Loader2, Trash2, UserPlus, X } from "lucide-react";
+import { useState } from "react";
+import { Check, Copy, Crown, Link2, Trash2, UserPlus, X } from "lucide-react";
 import { api } from "../api/client";
 import { ConfirmModal } from "./ConfirmModal";
 import type { BoardDetail, Collaborator } from "../types";
@@ -18,39 +18,6 @@ export function ShareModal({ board, onClose, onUpdated }: ShareModalProps) {
   const [busy, setBusy] = useState(false);
   const [removingCollab, setRemovingCollab] = useState<Collaborator | null>(null);
   const [transferTarget, setTransferTarget] = useState<Collaborator | null>(null);
-  const [suggestions, setSuggestions] = useState<Array<{ id: string; username: string; email: string }>>([]);
-  const [searchingUsers, setSearchingUsers] = useState(false);
-  const [showSuggestions, setShowSuggestions] = useState(false);
-
-  useEffect(() => {
-    const q = inviteInput.trim();
-    if (board.role !== "owner" || q.length < 3) {
-      setSuggestions([]);
-      setSearchingUsers(false);
-      return;
-    }
-
-    let cancelled = false;
-    setSearchingUsers(true);
-    const timer = window.setTimeout(async () => {
-      try {
-        const users = await api.searchUsers(q);
-        if (cancelled) return;
-        const existingIds = new Set(board.collaborators.map((c) => c.user_id));
-        setSuggestions(users.filter((u) => !existingIds.has(u.id)));
-        setShowSuggestions(true);
-      } catch {
-        if (!cancelled) setSuggestions([]);
-      } finally {
-        if (!cancelled) setSearchingUsers(false);
-      }
-    }, 250);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [inviteInput, board.role, board.collaborators]);
 
   const shareUrl = `${window.location.origin}/?board=${board.id}&share=${board.share_token}`;
 
@@ -83,8 +50,6 @@ export function ShareModal({ board, onClose, onUpdated }: ShareModalProps) {
       ];
       onUpdated({ collaborators: nextCollabs });
       setInviteInput("");
-      setSuggestions([]);
-      setShowSuggestions(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to add collaborator");
     } finally {
@@ -152,53 +117,18 @@ export function ShareModal({ board, onClose, onUpdated }: ShareModalProps) {
           )}
 
           {board.role === "owner" && (
-            <form onSubmit={handleInvite} className="space-y-2">
+            <form onSubmit={handleInvite} noValidate className="space-y-2">
               <label className="block text-xs font-medium text-slate-600">
-                Invite collaborator by username or email
+                Invite collaborator by IAM User ID
               </label>
               <div className="flex gap-2">
-                <div className="relative flex-1">
-                  <input
-                    type="text"
-                    value={inviteInput}
-                    onFocus={() => suggestions.length > 0 && setShowSuggestions(true)}
-                    onBlur={() => setTimeout(() => setShowSuggestions(false), 150)}
-                    onChange={(e) => {
-                      setInviteInput(e.target.value);
-                      setShowSuggestions(true);
-                    }}
-                    placeholder="Type 3+ chars (username or email)..."
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 pr-8 text-sm focus:border-indigo-500 focus:outline-none"
-                  />
-                  {searchingUsers && (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2" />
-                  )}
-                  {showSuggestions && inviteInput.trim().length >= 3 && (
-                    <div className="absolute left-0 right-0 mt-1 max-h-44 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg z-20 divide-y divide-slate-100">
-                      {suggestions.length === 0 ? (
-                        <div className="px-3 py-2 text-xs text-slate-400">
-                          {searchingUsers ? "Searching..." : "No matching users found"}
-                        </div>
-                      ) : (
-                        suggestions.map((u) => (
-                          <button
-                            key={u.id}
-                            type="button"
-                            onMouseDown={(e) => {
-                              e.preventDefault();
-                              setInviteInput(u.username);
-                              setShowSuggestions(false);
-                            }}
-                            className="w-full text-left px-3 py-2 hover:bg-indigo-50/70 transition flex items-center justify-between gap-2"
-                          >
-                            <span className="text-xs font-medium text-slate-800 truncate">{u.username}</span>
-                            <span className="text-[11px] text-slate-400 truncate">{u.email}</span>
-                          </button>
-                        ))
-                      )}
-                    </div>
-                  )}
-                </div>
+                <input
+                  type="text"
+                  value={inviteInput}
+                  onChange={(e) => setInviteInput(e.target.value)}
+                  placeholder="Paste IAM user ID..."
+                  className="flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm font-mono focus:border-indigo-500 focus:outline-none"
+                />
                 <select
                   value={inviteRole}
                   onChange={(e) => setInviteRole(e.target.value as "editor" | "viewer")}
