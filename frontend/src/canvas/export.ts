@@ -83,6 +83,7 @@ export function exportSVG(elements: BoardElement[], boardName: string) {
         ? ` stroke-dasharray="${Math.max(6, sw * 3)} ${Math.max(4, sw * 2)}"`
         : "";
     const fontWeight = el.data.fontWeight === "bold" ? "700" : "500";
+    const labelColor = el.data.textColor || "#1e293b";
 
     if (el.type === "pen" && el.data.points?.length) {
       const d = el.data.points.map((p, i) => `${i === 0 ? "M" : "L"} ${p.x} ${p.y}`).join(" ");
@@ -92,14 +93,14 @@ export function exportSVG(elements: BoardElement[], boardName: string) {
       parts.push(`<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="6" stroke="${stroke}" stroke-width="${sw}" fill="${fill}"${dash} opacity="${opacity}"/>`);
       if (el.data.text) {
         const fs = Math.min(20, Math.max(12, Math.floor(Math.min(b.w, b.h) * 0.22)));
-        parts.push(`<text x="${b.x + b.w / 2}" y="${b.y + b.h / 2}" text-anchor="middle" dominant-baseline="central" font-family="Inter, sans-serif" font-size="${fs}" font-weight="${fontWeight}" fill="${stroke}" opacity="${opacity}">${escapeXml(el.data.text)}</text>`);
+        parts.push(`<text x="${b.x + b.w / 2}" y="${b.y + b.h / 2}" text-anchor="middle" dominant-baseline="central" font-family="Inter, sans-serif" font-size="${fs}" font-weight="${fontWeight}" fill="${labelColor}" opacity="${opacity}">${escapeXml(el.data.text)}</text>`);
       }
     } else if (el.type === "ellipse") {
       const b = getElementBounds(el);
       parts.push(`<ellipse cx="${b.x + b.w / 2}" cy="${b.y + b.h / 2}" rx="${b.w / 2}" ry="${b.h / 2}" stroke="${stroke}" stroke-width="${sw}" fill="${fill}"${dash} opacity="${opacity}"/>`);
       if (el.data.text) {
         const fs = Math.min(20, Math.max(12, Math.floor(Math.min(b.w, b.h) * 0.2)));
-        parts.push(`<text x="${b.x + b.w / 2}" y="${b.y + b.h / 2}" text-anchor="middle" dominant-baseline="central" font-family="Inter, sans-serif" font-size="${fs}" font-weight="${fontWeight}" fill="${stroke}" opacity="${opacity}">${escapeXml(el.data.text)}</text>`);
+        parts.push(`<text x="${b.x + b.w / 2}" y="${b.y + b.h / 2}" text-anchor="middle" dominant-baseline="central" font-family="Inter, sans-serif" font-size="${fs}" font-weight="${fontWeight}" fill="${labelColor}" opacity="${opacity}">${escapeXml(el.data.text)}</text>`);
       }
     } else if (el.type === "line" || el.type === "arrow") {
       const x1 = el.x;
@@ -123,7 +124,7 @@ export function exportSVG(elements: BoardElement[], boardName: string) {
       }
       parts.push(`<path d="${d}" stroke="${stroke}" stroke-width="${sw}" fill="none" stroke-linecap="round"${dash} opacity="${opacity}"/>`);
       if (el.type === "arrow" && el.data.text) {
-        parts.push(`<text x="${lx}" y="${ly}" text-anchor="middle" dominant-baseline="central" font-family="Inter, sans-serif" font-size="13" font-weight="${fontWeight}" fill="${stroke}" opacity="${opacity}">${escapeXml(el.data.text)}</text>`);
+        parts.push(`<text x="${lx}" y="${ly}" text-anchor="middle" dominant-baseline="central" font-family="Inter, sans-serif" font-size="13" font-weight="${fontWeight}" fill="${labelColor}" opacity="${opacity}">${escapeXml(el.data.text)}</text>`);
       }
     } else if (el.type === "text") {
       const fs = el.data.fontSize || 20;

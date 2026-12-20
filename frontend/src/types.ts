@@ -29,6 +29,7 @@ export interface ElementData {
   opacity?: number;
   points?: Point[];
   text?: string;
+  textColor?: string;
   fontSize?: number;
   fontWeight?: "normal" | "bold";
   textAlign?: "left" | "center" | "right";

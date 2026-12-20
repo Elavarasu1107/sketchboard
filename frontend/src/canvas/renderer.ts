@@ -273,7 +273,7 @@ export function drawElement(
       const fontSize = Math.min(20, Math.max(12, Math.floor(Math.min(b.w, b.h) * 0.22)));
       const weight = el.data.fontWeight === "bold" ? "700" : "500";
       ctx.font = `${weight} ${fontSize}px Inter, system-ui, sans-serif`;
-      ctx.fillStyle = el.data.stroke || "#1e293b";
+      ctx.fillStyle = el.data.textColor || "#1e293b";
       const align = el.data.textAlign || "center";
       ctx.textAlign = align;
       ctx.textBaseline = "middle";
@@ -297,7 +297,7 @@ export function drawElement(
       const fontSize = Math.min(20, Math.max(12, Math.floor(Math.min(b.w, b.h) * 0.2)));
       const weight = el.data.fontWeight === "bold" ? "700" : "500";
       ctx.font = `${weight} ${fontSize}px Inter, system-ui, sans-serif`;
-      ctx.fillStyle = el.data.stroke || "#1e293b";
+      ctx.fillStyle = el.data.textColor || "#1e293b";
       const align = el.data.textAlign || "center";
       ctx.textAlign = align;
       ctx.textBaseline = "middle";
@@ -366,7 +366,7 @@ export function drawElement(
         ctx.strokeStyle = "rgba(15, 23, 42, 0.14)";
         ctx.lineWidth = 1;
         ctx.stroke();
-        ctx.fillStyle = el.data.stroke || "#1e293b";
+        ctx.fillStyle = el.data.textColor || "#1e293b";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(el.data.text, labelX, labelY);
