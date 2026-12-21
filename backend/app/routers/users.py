@@ -8,15 +8,10 @@ from app.config import settings
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
-class RegisterIn(BaseModel):
-    display_name: str = ""
-    email: str
-    password: str
-
-
-class LoginIn(BaseModel):
-    email: str
-    password: str
+class SsoCallbackIn(BaseModel):
+    code: str
+    code_verifier: str
+    redirect_uri: str
     device_info: str = "Sketchboard Web"
 
 
@@ -55,30 +50,26 @@ async def _forward_iam(
     return resp.json()
 
 
-@router.post("/register", status_code=status.HTTP_201_CREATED)
-async def register(payload: RegisterIn):
-    return await _forward_iam(
-        "POST",
-        "/auth/register",
-        json_body={
-            "email": payload.email,
-            "password": payload.password,
-            "display_name": payload.display_name,
-            "org_slug": settings.IAM_ORG_SLUG,
-        },
-    )
+@router.get("/sso-config")
+async def sso_config():
+    """Public Hosted SSO config used by the SPA to build the PKCE redirect."""
+    return {
+        "iam_login_url": settings.get("IAM_LOGIN_URL", "http://192.168.10.2:8011/login"),
+        "client_id": settings.IAM_APP_CLIENT_ID,
+    }
 
 
-@router.post("/login")
-async def login(payload: LoginIn):
+@router.post("/callback")
+async def sso_callback(payload: SsoCallbackIn):
+    """Exchange a single-use IAM PKCE authorization code for tokens."""
     return await _forward_iam(
         "POST",
-        "/auth/login",
+        "/oauth/pkce/token",
         json_body={
-            "email": payload.email,
-            "password": payload.password,
-            "org_slug": settings.IAM_ORG_SLUG,
             "client_id": settings.IAM_APP_CLIENT_ID,
+            "code": payload.code,
+            "code_verifier": payload.code_verifier,
+            "redirect_uri": payload.redirect_uri,
             "device_info": payload.device_info,
         },
     )

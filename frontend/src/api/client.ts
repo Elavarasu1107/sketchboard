@@ -2,6 +2,9 @@ import type { Board, BoardDetail, BoardElement, Collaborator, User } from "../ty
 
 const TOKEN_KEY = "whiteboard_token";
 const REFRESH_KEY = "whiteboard_refresh_token";
+const PKCE_VERIFIER_KEY = "sketchboard_pkce_verifier";
+const PKCE_STATE_KEY = "sketchboard_pkce_state";
+
 export const IAM_PROFILE_URL = "http://192.168.10.2:8011/profile";
 
 interface IAMTokenResponse {
@@ -20,7 +23,72 @@ interface IAMMeResponse {
   roles: string[];
 }
 
+interface SsoConfig {
+  iam_login_url: string;
+  client_id: string;
+}
+
 let refreshPromise: Promise<string | null> | null = null;
+
+function base64UrlEncode(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.byteLength; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function generatePkce(): Promise<{ verifier: string; challenge: string; state: string }> {
+  const randomBytes = new Uint8Array(32);
+  crypto.getRandomValues(randomBytes);
+  const verifier = base64UrlEncode(randomBytes);
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+  const challenge = base64UrlEncode(new Uint8Array(hash));
+  const stateBytes = new Uint8Array(16);
+  crypto.getRandomValues(stateBytes);
+  const state = base64UrlEncode(stateBytes);
+  return { verifier, challenge, state };
+}
+
+export async function startSsoLogin(): Promise<void> {
+  const cfg = await request<SsoConfig>("/api/auth/sso-config");
+  const { verifier, challenge, state } = await generatePkce();
+  sessionStorage.setItem(PKCE_VERIFIER_KEY, verifier);
+  sessionStorage.setItem(PKCE_STATE_KEY, state);
+
+  const redirectUri = `${window.location.origin}/auth/callback`;
+  const url = new URL(cfg.iam_login_url);
+  url.searchParams.set("client_id", cfg.client_id);
+  url.searchParams.set("redirect_uri", redirectUri);
+  url.searchParams.set("code_challenge", challenge);
+  url.searchParams.set("code_challenge_method", "S256");
+  url.searchParams.set("state", state);
+  window.location.href = url.toString();
+}
+
+export async function completeSsoCallback(code: string, state: string | null): Promise<User> {
+  const expectedState = sessionStorage.getItem(PKCE_STATE_KEY);
+  const verifier = sessionStorage.getItem(PKCE_VERIFIER_KEY);
+  sessionStorage.removeItem(PKCE_STATE_KEY);
+  sessionStorage.removeItem(PKCE_VERIFIER_KEY);
+
+  if (!verifier || (expectedState && state !== expectedState)) {
+    throw new Error("Invalid SSO login state. Please try signing in again.");
+  }
+
+  const redirectUri = `${window.location.origin}/auth/callback`;
+  const tokens = await request<IAMTokenResponse>("/api/auth/callback", {
+    method: "POST",
+    body: JSON.stringify({
+      code,
+      code_verifier: verifier,
+      redirect_uri: redirectUri,
+      device_info: "Sketchboard Web",
+    }),
+  });
+  setToken(tokens.access_token, tokens.refresh_token);
+  return api.me();
+}
 
 export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
@@ -89,7 +157,13 @@ async function request<T>(path: string, options: RequestInit = {}, retried = fal
   }
 
   const res = await fetch(path, { ...options, headers });
-  if (res.status === 401 && !retried && !path.startsWith("/api/auth/login") && !path.startsWith("/api/auth/refresh")) {
+  if (
+    res.status === 401 &&
+    !retried &&
+    !path.startsWith("/api/auth/callback") &&
+    !path.startsWith("/api/auth/refresh") &&
+    !path.startsWith("/api/auth/sso-config")
+  ) {
     const nextToken = await tryRefresh();
     if (nextToken) {
       return request<T>(path, options, true);
@@ -126,24 +200,6 @@ function toUser(me: IAMMeResponse): User {
 }
 
 export const api = {
-  register: async (display_name: string, email: string, password: string) => {
-    await request("/api/auth/register", {
-      method: "POST",
-      body: JSON.stringify({ display_name, email, password }),
-    });
-    return api.login(email, password);
-  },
-
-  login: async (email: string, password: string) => {
-    const tokens = await request<IAMTokenResponse>("/api/auth/login", {
-      method: "POST",
-      body: JSON.stringify({ email, password, device_info: "Sketchboard Web" }),
-    });
-    setToken(tokens.access_token, tokens.refresh_token);
-    const user = await api.me();
-    return { access_token: tokens.access_token, user };
-  },
-
   logout: async () => {
     try {
       await request("/api/auth/logout", { method: "POST" });

@@ -1,6 +1,6 @@
+import { PenTool, ShieldCheck } from "lucide-react";
 import { useEffect, useState } from "react";
-import { api, clearTokens, getToken } from "./api/client";
-import { AuthPage } from "./pages/AuthPage";
+import { api, clearTokens, completeSsoCallback, getToken, startSsoLogin } from "./api/client";
 import { DashboardPage } from "./pages/DashboardPage";
 import { EditorPage } from "./pages/EditorPage";
 import type { User } from "./types";
@@ -16,9 +16,35 @@ function getInitialRoute() {
 export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
+  const [ssoError, setSsoError] = useState<string | null>(null);
+  const [redirecting, setRedirecting] = useState(false);
   const [route, setRoute] = useState(getInitialRoute);
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (window.location.pathname === "/auth/callback") {
+      const code = params.get("code");
+      const state = params.get("state");
+      if (!code) {
+        setSsoError("Missing authorization code from IAM.");
+        setCheckingAuth(false);
+        return;
+      }
+      completeSsoCallback(code, state)
+        .then((u) => {
+          setUser(u);
+          window.history.replaceState({}, "", "/");
+          setRoute({ boardId: null, shareToken: null });
+        })
+        .catch((err) => {
+          clearTokens();
+          setSsoError(err instanceof Error ? err.message : "SSO sign-in failed.");
+          window.history.replaceState({}, "", "/");
+        })
+        .finally(() => setCheckingAuth(false));
+      return;
+    }
+
     const token = getToken();
     if (!token) {
       setCheckingAuth(false);
@@ -55,6 +81,15 @@ export function App() {
     goDashboard();
   };
 
+  const handleSsoSignIn = () => {
+    setSsoError(null);
+    setRedirecting(true);
+    startSsoLogin().catch((err) => {
+      setRedirecting(false);
+      setSsoError(err instanceof Error ? err.message : "Could not connect to IAM.");
+    });
+  };
+
   if (checkingAuth) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 text-sm text-slate-500">
@@ -78,7 +113,35 @@ export function App() {
   }
 
   if (!user) {
-    return <AuthPage onAuth={(u) => setUser(u)} />;
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-50 via-indigo-50/40 to-slate-100 p-4">
+        <div className="w-full max-w-sm rounded-xl bg-white shadow-xl border border-slate-200/80 p-6 text-center space-y-4">
+          <div className="mx-auto h-10 w-10 rounded-lg bg-indigo-600 flex items-center justify-center text-white shadow-md shadow-indigo-200">
+            <PenTool className="h-5 w-5" />
+          </div>
+          <div>
+            <h1 className="text-lg font-bold text-slate-900">Sketchboard</h1>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Sign in centrally using your IAM account
+            </p>
+          </div>
+          {ssoError && (
+            <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700 text-left">
+              {ssoError}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={handleSsoSignIn}
+            disabled={redirecting}
+            className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50 transition"
+          >
+            <ShieldCheck className="h-4 w-4" />
+            {redirecting ? "Redirecting to IAM…" : "Sign in with IAM"}
+          </button>
+        </div>
+      </div>
+    );
   }
 
   return (
