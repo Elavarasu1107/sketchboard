@@ -4,6 +4,7 @@ const TOKEN_KEY = "whiteboard_token";
 const REFRESH_KEY = "whiteboard_refresh_token";
 const PKCE_VERIFIER_KEY = "sketchboard_pkce_verifier";
 const PKCE_STATE_KEY = "sketchboard_pkce_state";
+const FORCE_LOGIN_KEY = "sketchboard_force_login";
 
 export const IAM_PROFILE_URL = "http://192.168.10.2:8011/profile";
 
@@ -33,10 +34,13 @@ interface SsoConfig {
 
 let refreshPromise: Promise<string | null> | null = null;
 
-export async function startSsoLogin(): Promise<void> {
+export async function startSsoLogin(forceLogin = false): Promise<void> {
   const cfg = await request<SsoConfig>("/api/auth/sso-config");
   sessionStorage.setItem(PKCE_VERIFIER_KEY, cfg.code_verifier);
   sessionStorage.setItem(PKCE_STATE_KEY, cfg.state);
+
+  const shouldForceLogin = forceLogin || sessionStorage.getItem(FORCE_LOGIN_KEY) === "1";
+  sessionStorage.removeItem(FORCE_LOGIN_KEY);
 
   const redirectUri = `${window.location.origin}/auth/callback`;
   const url = new URL(cfg.iam_login_url);
@@ -45,6 +49,9 @@ export async function startSsoLogin(): Promise<void> {
   url.searchParams.set("code_challenge", cfg.code_challenge);
   url.searchParams.set("code_challenge_method", "S256");
   url.searchParams.set("state", cfg.state);
+  if (shouldForceLogin) {
+    url.searchParams.set("prompt", "login");
+  }
   window.location.href = url.toString();
 }
 
@@ -189,12 +196,20 @@ export const api = {
       // ignore
     } finally {
       clearTokens();
+      sessionStorage.setItem(FORCE_LOGIN_KEY, "1");
     }
   },
 
   me: async () => {
     const me = await request<IAMMeResponse>("/api/auth/me");
     return toUser(me);
+  },
+
+  searchUsers: async (q: string) => {
+    const res = await request<{
+      users: Array<{ user_id: string; display_name: string; email: string }>;
+    }>(`/api/auth/users/search?q=${encodeURIComponent(q)}`);
+    return res.users;
   },
 
   listBoards: () => request<Board[]>("/api/boards"),

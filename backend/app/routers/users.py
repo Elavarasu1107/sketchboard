@@ -3,7 +3,7 @@ import hashlib
 import secrets
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel
 
 from app.auth import IAMUser, get_current_user
@@ -114,5 +114,21 @@ async def me(request: Request, _current_user: IAMUser = Depends(get_current_user
     return await _forward_iam(
         "GET",
         "/auth/me",
+        auth_header=request.headers.get("Authorization"),
+    )
+
+
+@router.get("/users/search")
+async def search_users(
+    request: Request,
+    q: str = Query(default="", max_length=100),
+    _current_user: IAMUser = Depends(get_current_user),
+):
+    term = q.strip()
+    if len(term) < 2:
+        return {"users": []}
+    return await _forward_iam(
+        "GET",
+        f"/auth/users/search?q={term}",
         auth_header=request.headers.get("Authorization"),
     )

@@ -63,9 +63,7 @@ export function AccountModal({ user, onClose, onLogout }: AccountModalProps) {
           </div>
 
           <a
-            href={`${IAM_PROFILE_URL}?return_to=${encodeURIComponent(window.location.origin)}`}
-            target="_blank"
-            rel="noreferrer"
+            href={`${IAM_PROFILE_URL}?return_to=${encodeURIComponent(window.location.href)}`}
             className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 transition"
           >
             <ExternalLink className="h-3.5 w-3.5" />
