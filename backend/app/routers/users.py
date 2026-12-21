@@ -1,3 +1,7 @@
+import base64
+import hashlib
+import secrets
+
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
@@ -50,12 +54,24 @@ async def _forward_iam(
     return resp.json()
 
 
+def _pkce_pair() -> tuple[str, str, str]:
+    verifier = secrets.token_urlsafe(48)
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    state = secrets.token_urlsafe(16)
+    return verifier, challenge, state
+
+
 @router.get("/sso-config")
 async def sso_config():
-    """Public Hosted SSO config used by the SPA to build the PKCE redirect."""
+    """Public Hosted SSO config + server-generated PKCE S256 challenge (works over HTTP LAN)."""
+    verifier, challenge, state = _pkce_pair()
     return {
         "iam_login_url": settings.get("IAM_LOGIN_URL", "http://192.168.10.2:8011/login"),
         "client_id": settings.IAM_APP_CLIENT_ID,
+        "code_verifier": verifier,
+        "code_challenge": challenge,
+        "state": state,
     }
 
 

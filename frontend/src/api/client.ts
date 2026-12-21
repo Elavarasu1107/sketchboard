@@ -26,43 +26,25 @@ interface IAMMeResponse {
 interface SsoConfig {
   iam_login_url: string;
   client_id: string;
+  code_verifier: string;
+  code_challenge: string;
+  state: string;
 }
 
 let refreshPromise: Promise<string | null> | null = null;
 
-function base64UrlEncode(bytes: Uint8Array): string {
-  let binary = "";
-  for (let i = 0; i < bytes.byteLength; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-async function generatePkce(): Promise<{ verifier: string; challenge: string; state: string }> {
-  const randomBytes = new Uint8Array(32);
-  crypto.getRandomValues(randomBytes);
-  const verifier = base64UrlEncode(randomBytes);
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
-  const challenge = base64UrlEncode(new Uint8Array(hash));
-  const stateBytes = new Uint8Array(16);
-  crypto.getRandomValues(stateBytes);
-  const state = base64UrlEncode(stateBytes);
-  return { verifier, challenge, state };
-}
-
 export async function startSsoLogin(): Promise<void> {
   const cfg = await request<SsoConfig>("/api/auth/sso-config");
-  const { verifier, challenge, state } = await generatePkce();
-  sessionStorage.setItem(PKCE_VERIFIER_KEY, verifier);
-  sessionStorage.setItem(PKCE_STATE_KEY, state);
+  sessionStorage.setItem(PKCE_VERIFIER_KEY, cfg.code_verifier);
+  sessionStorage.setItem(PKCE_STATE_KEY, cfg.state);
 
   const redirectUri = `${window.location.origin}/auth/callback`;
   const url = new URL(cfg.iam_login_url);
   url.searchParams.set("client_id", cfg.client_id);
   url.searchParams.set("redirect_uri", redirectUri);
-  url.searchParams.set("code_challenge", challenge);
+  url.searchParams.set("code_challenge", cfg.code_challenge);
   url.searchParams.set("code_challenge_method", "S256");
-  url.searchParams.set("state", state);
+  url.searchParams.set("state", cfg.state);
   window.location.href = url.toString();
 }
 
