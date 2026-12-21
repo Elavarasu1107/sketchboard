@@ -1,5 +1,7 @@
+import time
 from dataclasses import dataclass
 
+import httpx
 import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -9,6 +11,8 @@ from app.config import settings
 
 bearer_scheme = HTTPBearer(auto_error=False)
 _jwks_client: PyJWKClient | None = None
+_ACTIVE_SESSION_TTL = 5.0
+_session_cache: dict[str, tuple[float, bool]] = {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,9 +23,15 @@ class IAMUser:
     session_id: str
     is_platform_admin: bool
     roles: frozenset[str]
+    email: str = ""
+    name: str = ""
 
     @property
     def username(self) -> str:
+        if self.name:
+            return self.name
+        if self.email:
+            return self.email.split("@")[0]
         return self.id[:8]
 
 
@@ -54,7 +64,29 @@ def _claims_to_user(payload: dict) -> IAMUser:
         session_id=str(payload["sid"]),
         is_platform_admin=bool(payload.get("is_platform_admin", False)),
         roles=frozenset(payload.get("roles", [])),
+        email=str(payload.get("email", "")),
+        name=str(payload.get("name", "")),
     )
+
+
+async def _is_session_active(token: str, session_id: str) -> bool:
+    """Confirm with IAM (cached 5s) that the session hasn't been revoked."""
+    if session_id.startswith("m2m:"):
+        return True
+    now = time.monotonic()
+    cached = _session_cache.get(session_id)
+    if cached and cached[0] > now:
+        return cached[1]
+    url = f"{settings.IAM_API_URL.rstrip('/')}/auth/me"
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get(url, headers={"Authorization": f"Bearer {token}"})
+        active = resp.status_code == 200
+    except httpx.RequestError:
+        # Fail open on transient IAM network blip since JWT signature/exp already passed
+        active = True
+    _session_cache[session_id] = (now + _ACTIVE_SESSION_TTL, active)
+    return active
 
 
 async def get_current_user(
@@ -71,7 +103,13 @@ async def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired IAM token",
         )
-    return _claims_to_user(payload)
+    user = _claims_to_user(payload)
+    if not await _is_session_active(credentials.credentials, user.session_id):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session has been revoked",
+        )
+    return user
 
 
 async def get_optional_user(
@@ -82,4 +120,7 @@ async def get_optional_user(
     payload = decode_access_token(credentials.credentials)
     if not payload or not payload.get("sub"):
         return None
-    return _claims_to_user(payload)
+    user = _claims_to_user(payload)
+    if not await _is_session_active(credentials.credentials, user.session_id):
+        return None
+    return user

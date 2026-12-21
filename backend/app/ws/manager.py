@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import selectinload
 
-from app.auth import IAMUser, _claims_to_user, decode_access_token
+from app.auth import IAMUser, _claims_to_user, _is_session_active, decode_access_token
 from app.database import AsyncSessionLocal
 from app.models import Board, BoardElement, BoardRole
 from app.redis_client import get_redis
@@ -337,7 +337,9 @@ async def board_websocket(
         if token:
             payload = decode_access_token(token)
             if payload and payload.get("sub"):
-                user = _claims_to_user(payload)
+                candidate = _claims_to_user(payload)
+                if await _is_session_active(token, candidate.session_id):
+                    user = candidate
 
         stmt = (
             select(Board)
