@@ -1,7 +1,9 @@
 import asyncio
 import json
 import logging
+import math
 import uuid
+import zlib
 from dataclasses import dataclass
 from typing import Any
 
@@ -10,7 +12,7 @@ from pydantic import ValidationError
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import selectinload
 
-from app.auth import IAMUser, _claims_to_user, _is_session_active, decode_access_token
+from app.auth import IAMUser, _claims_to_user, _is_session_active, decode_access_token_async
 from app.database import AsyncSessionLocal
 from app.models import Board, BoardElement, BoardRole
 from app.redis_client import get_redis
@@ -335,7 +337,7 @@ async def board_websocket(
     async with AsyncSessionLocal() as db:
         user: IAMUser | None = None
         if token:
-            payload = decode_access_token(token)
+            payload = await decode_access_token_async(token)
             if payload and payload.get("sub"):
                 candidate = _claims_to_user(payload)
                 if await _is_session_active(token, candidate.session_id):
@@ -358,7 +360,7 @@ async def board_websocket(
             return
 
     username = user.username if user else f"Guest-{client_id[:4]}"
-    color = CURSOR_COLORS[abs(hash(client_id)) % len(CURSOR_COLORS)]
+    color = CURSOR_COLORS[zlib.crc32(client_id.encode("utf-8")) % len(CURSOR_COLORS)]
     client = ClientConnection(
         websocket=websocket,
         client_id=client_id,
@@ -374,18 +376,28 @@ async def board_websocket(
             msg_type = data.get("type")
 
             if msg_type == "cursor":
-                await manager.broadcast(
-                    board_id,
-                    {
-                        "type": "cursor",
-                        "client_id": client.client_id,
-                        "username": client.username,
-                        "color": client.color,
-                        "x": data.get("x", 0),
-                        "y": data.get("y", 0),
-                    },
-                    exclude=client,
-                )
+                raw_x = data.get("x", 0)
+                raw_y = data.get("y", 0)
+                if (
+                    isinstance(raw_x, (int, float))
+                    and not isinstance(raw_x, bool)
+                    and math.isfinite(raw_x)
+                    and isinstance(raw_y, (int, float))
+                    and not isinstance(raw_y, bool)
+                    and math.isfinite(raw_y)
+                ):
+                    await manager.broadcast(
+                        board_id,
+                        {
+                            "type": "cursor",
+                            "client_id": client.client_id,
+                            "username": client.username,
+                            "color": client.color,
+                            "x": float(raw_x),
+                            "y": float(raw_y),
+                        },
+                        exclude=client,
+                    )
 
             elif msg_type == "element_upsert":
                 if client.role not in (BoardRole.OWNER.value, BoardRole.EDITOR.value):
@@ -419,7 +431,11 @@ async def board_websocket(
                     await websocket.send_json({"type": "error", "detail": "View-only access"})
                     continue
 
-                el_ids = data.get("ids", [])
+                raw_ids = data.get("ids")
+                if not isinstance(raw_ids, list):
+                    await websocket.send_json({"type": "error", "detail": "Invalid element IDs"})
+                    continue
+                el_ids = [item for item in raw_ids if isinstance(item, str) and item]
                 if el_ids:
                     manager.drop_pending_writes(board_id, el_ids)
                     async with AsyncSessionLocal() as db:

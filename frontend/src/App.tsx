@@ -1,6 +1,7 @@
 import { PenTool, ShieldCheck } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, clearTokens, completeSsoCallback, getToken, startSsoLogin } from "./api/client";
+import { ToastProvider } from "./components/ui/Toast";
 import { DashboardPage } from "./pages/DashboardPage";
 import { EditorPage } from "./pages/EditorPage";
 import type { User } from "./types";
@@ -13,7 +14,7 @@ function getInitialRoute() {
   };
 }
 
-export function App() {
+function AppContent() {
   const [user, setUser] = useState<User | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [ssoError, setSsoError] = useState<string | null>(null);
@@ -92,8 +93,9 @@ export function App() {
 
   if (checkingAuth) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-sm text-slate-500">
-        Loading Sketchboard...
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-slate-50 text-sm text-slate-500">
+        <div className="h-8 w-8 rounded-full border-2 border-indigo-600 border-t-transparent animate-spin" />
+        <span>Loading Sketchboard...</span>
       </div>
     );
   }
@@ -115,18 +117,21 @@ export function App() {
   if (!user) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-50 via-indigo-50/40 to-slate-100 p-4">
-        <div className="w-full max-w-sm rounded-xl bg-white shadow-xl border border-slate-200/80 p-6 text-center space-y-4">
-          <div className="mx-auto h-10 w-10 rounded-lg bg-indigo-600 flex items-center justify-center text-white shadow-md shadow-indigo-200">
+        <div className="w-full max-w-sm rounded-2xl bg-white shadow-xl border border-slate-200/80 p-7 text-center space-y-5">
+          <div className="mx-auto h-11 w-11 rounded-xl bg-indigo-600 flex items-center justify-center text-white shadow-md shadow-indigo-200">
             <PenTool className="h-5 w-5" />
           </div>
           <div>
-            <h1 className="text-lg font-bold text-slate-900">Sketchboard</h1>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Sign in centrally using your IAM account
+            <h1 className="text-xl font-bold text-slate-900 tracking-tight">Sketchboard</h1>
+            <p className="text-xs text-slate-500 mt-1">
+              Real-time collaborative infinite canvas. Sign in centrally using your IAM account.
             </p>
           </div>
           {ssoError && (
-            <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700 text-left">
+            <div
+              role="alert"
+              className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700 text-left"
+            >
               {ssoError}
             </div>
           )}
@@ -149,8 +154,15 @@ export function App() {
       user={user}
       onOpenBoard={(id) => openBoard(id)}
       onLogout={handleLogout}
-      onUserUpdated={(updated) => setUser(updated)}
     />
+  );
+}
+
+export function App() {
+  return (
+    <ToastProvider>
+      <AppContent />
+    </ToastProvider>
   );
 }
 

@@ -6,7 +6,14 @@ const PKCE_VERIFIER_KEY = "sketchboard_pkce_verifier";
 const PKCE_STATE_KEY = "sketchboard_pkce_state";
 const FORCE_LOGIN_KEY = "sketchboard_force_login";
 
-export const IAM_PROFILE_URL = "http://192.168.10.2:8011/profile";
+const IAM_PROFILE_STORAGE_KEY = "sketchboard_iam_profile_url";
+const DEFAULT_IAM_PROFILE_URL =
+  (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+    ?.VITE_IAM_PROFILE_URL || "http://192.168.10.2:8011/profile";
+
+export function getIamProfileUrl(): string {
+  return sessionStorage.getItem(IAM_PROFILE_STORAGE_KEY) || DEFAULT_IAM_PROFILE_URL;
+}
 
 interface IAMTokenResponse {
   access_token: string;
@@ -26,6 +33,7 @@ interface IAMMeResponse {
 
 interface SsoConfig {
   iam_login_url: string;
+  iam_profile_url?: string;
   client_id: string;
   code_verifier: string;
   code_challenge: string;
@@ -36,6 +44,9 @@ let refreshPromise: Promise<string | null> | null = null;
 
 export async function startSsoLogin(forceLogin = false): Promise<void> {
   const cfg = await request<SsoConfig>("/api/auth/sso-config");
+  if (cfg.iam_profile_url) {
+    sessionStorage.setItem(IAM_PROFILE_STORAGE_KEY, cfg.iam_profile_url);
+  }
   sessionStorage.setItem(PKCE_VERIFIER_KEY, cfg.code_verifier);
   sessionStorage.setItem(PKCE_STATE_KEY, cfg.state);
 
@@ -105,6 +116,10 @@ export function setToken(token: string | null, refreshToken?: string | null): vo
 export function clearTokens(): void {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(REFRESH_KEY);
+}
+
+export async function refreshAccessToken(): Promise<string | null> {
+  return tryRefresh();
 }
 
 async function tryRefresh(): Promise<string | null> {

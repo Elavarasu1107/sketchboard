@@ -1,3 +1,4 @@
+import asyncio
 import time
 from dataclasses import dataclass
 
@@ -12,7 +13,21 @@ from app.config import settings
 bearer_scheme = HTTPBearer(auto_error=False)
 _jwks_client: PyJWKClient | None = None
 _ACTIVE_SESSION_TTL = 5.0
+_SESSION_CACHE_MAX_SIZE = 2048
 _session_cache: dict[str, tuple[float, bool]] = {}
+
+
+def _prune_session_cache(now: float) -> None:
+    if len(_session_cache) < _SESSION_CACHE_MAX_SIZE:
+        return
+    expired = [sid for sid, (exp, _) in _session_cache.items() if exp <= now]
+    for sid in expired:
+        _session_cache.pop(sid, None)
+    if len(_session_cache) >= _SESSION_CACHE_MAX_SIZE:
+        # Evict oldest entries if cache is still full under burst load
+        overflow = len(_session_cache) - _SESSION_CACHE_MAX_SIZE + 1
+        for sid in list(_session_cache.keys())[:overflow]:
+            _session_cache.pop(sid, None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +75,11 @@ def decode_access_token(token: str) -> dict | None:
         return None
 
 
+async def decode_access_token_async(token: str) -> dict | None:
+    """Run JWKS-backed JWT decode off the event loop to avoid blocking async workers."""
+    return await asyncio.to_thread(decode_access_token, token)
+
+
 def _claims_to_user(payload: dict) -> IAMUser:
     return IAMUser(
         id=str(payload["sub"]),
@@ -89,6 +109,7 @@ async def _is_session_active(token: str, session_id: str) -> bool:
     except httpx.RequestError:
         # Fail open on transient IAM network blip since JWT signature/exp already passed
         active = True
+    _prune_session_cache(now)
     _session_cache[session_id] = (now + _ACTIVE_SESSION_TTL, active)
     return active
 
@@ -101,7 +122,7 @@ async def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required",
         )
-    payload = decode_access_token(credentials.credentials)
+    payload = await decode_access_token_async(credentials.credentials)
     if not payload or not payload.get("sub"):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -121,7 +142,7 @@ async def get_optional_user(
 ) -> IAMUser | None:
     if not credentials:
         return None
-    payload = decode_access_token(credentials.credentials)
+    payload = await decode_access_token_async(credentials.credentials)
     if not payload or not payload.get("sub"):
         return None
     user = _claims_to_user(payload)

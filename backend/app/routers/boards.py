@@ -332,6 +332,13 @@ async def transfer_ownership(
     if new_owner_id == current_user.id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You are already the owner")
 
+    owner_profiles = await _resolve_iam_users([new_owner_id], request.headers.get("Authorization"))
+    if new_owner_id not in owner_profiles:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Target user not found in organization",
+        )
+
     await db.execute(
         delete(BoardCollaborator).where(
             BoardCollaborator.board_id == board_id,

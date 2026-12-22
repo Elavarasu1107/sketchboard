@@ -181,13 +181,14 @@ export function drawGrid(
   const offsetY = ((camera.y * camera.zoom) % step + step) % step;
 
   ctx.fillStyle = "#cbd5e1";
+  ctx.beginPath();
   for (let x = offsetX; x < width; x += step) {
     for (let y = offsetY; y < height; y += step) {
-      ctx.beginPath();
+      ctx.moveTo(x + 1.2, y);
       ctx.arc(x, y, 1.2, 0, Math.PI * 2);
-      ctx.fill();
     }
   }
+  ctx.fill();
 }
 
 function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {

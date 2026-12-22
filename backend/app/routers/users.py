@@ -28,6 +28,7 @@ async def _forward_iam(
     path: str,
     *,
     json_body: dict | None = None,
+    params: dict[str, str] | None = None,
     auth_header: str | None = None,
 ) -> dict:
     url = f"{settings.IAM_API_URL.rstrip('/')}{path}"
@@ -37,7 +38,9 @@ async def _forward_iam(
 
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.request(method, url, json=json_body, headers=headers)
+            resp = await client.request(
+                method, url, json=json_body, params=params, headers=headers
+            )
     except httpx.RequestError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -66,8 +69,13 @@ def _pkce_pair() -> tuple[str, str, str]:
 async def sso_config():
     """Public Hosted SSO config + server-generated PKCE S256 challenge (works over HTTP LAN)."""
     verifier, challenge, state = _pkce_pair()
+    iam_login_url = settings.get("IAM_LOGIN_URL", "http://192.168.10.2:8011/login")
+    iam_profile_url = settings.get(
+        "IAM_PROFILE_URL", iam_login_url.rsplit("/", 1)[0] + "/profile"
+    )
     return {
-        "iam_login_url": settings.get("IAM_LOGIN_URL", "http://192.168.10.2:8011/login"),
+        "iam_login_url": iam_login_url,
+        "iam_profile_url": iam_profile_url,
         "client_id": settings.IAM_APP_CLIENT_ID,
         "code_verifier": verifier,
         "code_challenge": challenge,
@@ -129,6 +137,7 @@ async def search_users(
         return {"users": []}
     return await _forward_iam(
         "GET",
-        f"/auth/users/search?q={term}",
+        "/auth/users/search",
+        params={"q": term},
         auth_header=request.headers.get("Authorization"),
     )

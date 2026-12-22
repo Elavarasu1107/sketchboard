@@ -1,40 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  AlignCenter,
-  AlignLeft,
-  AlignRight,
-  ArrowLeft,
-  ArrowUpRight,
-  Bold,
-  Circle,
-  Copy,
-  Crown,
-  Download,
-  Eraser,
-  Eye,
-  FileCode,
-  FileJson,
-  HelpCircle,
-  Image as ImageIcon,
-  Map as MapIcon,
-  Maximize2,
-  Minus,
-  MousePointer2,
-  Pen,
-  Pencil,
-  Plus,
-  Redo2,
-  Share2,
-  Square,
-  StickyNote,
-  Trash2,
-  Type,
-  Undo2,
-  Upload,
-  Wifi,
-  WifiOff,
-} from "lucide-react";
-import { api, buildWsUrl } from "../api/client";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Eye, HelpCircle } from "lucide-react";
+import { api, buildWsUrl, refreshAccessToken } from "../api/client";
 import { exportJSON, exportPNG, exportSVG } from "../canvas/export";
 import { eraseLineAt, erasePenStrokeAt } from "../canvas/eraser";
 import {
@@ -46,11 +12,31 @@ import {
   hitTest,
 } from "../canvas/renderer";
 import { ConfirmModal } from "../components/ConfirmModal";
+import { ImportModal } from "../components/ImportModal";
 import { Minimap } from "../components/Minimap";
 import { PromptModal } from "../components/PromptModal";
 import { ShareModal } from "../components/ShareModal";
+import { ShortcutsModal } from "../components/ShortcutsModal";
+import { StylePanel, getEraserRadius } from "../components/editor/StylePanel";
+import { Toolbar } from "../components/editor/Toolbar";
+import { TopBar } from "../components/editor/TopBar";
+import { ZoomControls } from "../components/editor/ZoomControls";
+import { useToast } from "../components/ui/Toast";
 import { useBoardStore } from "../store/useBoardStore";
+import {
+  MAX_ZOOM,
+  MIN_ZOOM,
+  clampZoom,
+  normalizeWheelDelta,
+  wheelDeltaToZoomFactor,
+  zoomAtPoint,
+} from "../utils/camera";
 import { generateId } from "../utils/id";
+import {
+  type ImportValidationResult,
+  validateBoardName,
+  validateImportedElements,
+} from "../utils/validation";
 import type { BoardDetail, BoardElement, ElementData, ElementType, ToolType } from "../types";
 
 interface EditorPageProps {
@@ -59,63 +45,26 @@ interface EditorPageProps {
   onBack: () => void;
 }
 
-const SIZE_PRESETS = [1, 2, 3, 4, 6, 8] as const;
-const ERASER_RADIUS_BY_SIZE: Record<number, number> = {
-  1: 3,
-  2: 6,
-  3: 9,
-  4: 12,
-  6: 18,
-  8: 24,
-};
-const getEraserRadius = (size: number) => ERASER_RADIUS_BY_SIZE[size] ?? Math.max(3, size * 3);
-
-const STROKE_COLORS = [
-  { value: "#1e293b", label: "Slate" },
-  { value: "#ef4444", label: "Red" },
-  { value: "#3b82f6", label: "Blue" },
-  { value: "#10b981", label: "Emerald" },
-  { value: "#f59e0b", label: "Amber" },
-  { value: "#8b5cf6", label: "Violet" },
-];
-const FILL_COLORS = [
-  { value: "transparent", label: "No fill" },
-  { value: "#fef08a", label: "Yellow" },
-  { value: "#bfdbfe", label: "Blue" },
-  { value: "#bbf7d0", label: "Green" },
-  { value: "#fecaca", label: "Red" },
-  { value: "#e9d5ff", label: "Purple" },
-];
-
-const TOOLS: { id: ToolType; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: "select", label: "Select (V)", icon: MousePointer2 },
-  { id: "pen", label: "Pen (P)", icon: Pen },
-  { id: "rect", label: "Rectangle (R)", icon: Square },
-  { id: "ellipse", label: "Ellipse (O)", icon: Circle },
-  { id: "line", label: "Line (L)", icon: Minus },
-  { id: "arrow", label: "Arrow (A)", icon: ArrowUpRight },
-  { id: "text", label: "Text (T)", icon: Type },
-  { id: "sticky", label: "Sticky Note (S)", icon: StickyNote },
-  { id: "eraser", label: "Eraser (E)", icon: Eraser },
-];
-
 export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
+  const { showToast } = useToast();
   const [board, setBoard] = useState<BoardDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showShare, setShowShare] = useState(false);
-  const [showExportMenu, setShowExportMenu] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showMinimap, setShowMinimap] = useState(true);
   const [wsStatus, setWsStatus] = useState<"connecting" | "connected" | "reconnecting">("connecting");
   const [spacePanning, setSpacePanning] = useState(false);
-  const [rightPanning, setRightPanning] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [activePanning, setActivePanning] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [showRenameModal, setShowRenameModal] = useState(false);
   const [renameBusy, setRenameBusy] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
   const [alertMessage, setAlertMessage] = useState<{ title: string; message: string } | null>(null);
-  const [pendingImport, setPendingImport] = useState<BoardElement[] | null>(null);
+  const [pendingImport, setPendingImport] = useState<{
+    fileName: string;
+    validation: ImportValidationResult;
+  } | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
   const [editingText, setEditingText] = useState<{
     id: string;
     x: number;
@@ -127,7 +76,6 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const clientIdRef = useRef<string>(generateId());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -138,7 +86,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
   const pointerWorldRef = useRef<{ x: number; y: number } | null>(null);
   const eraseSnapshotRef = useRef<BoardElement[] | null>(null);
   const spaceDownRef = useRef(false);
-  const panStartRef = useRef({ x: 0, y: 0, camX: 0, camY: 0 });
+  const panStartRef = useRef({ x: 0, y: 0, camX: 0, camY: 0, zoom: 1 });
   const activeTouchesRef = useRef<Map<number, { sx: number; sy: number }>>(new Map());
   const pinchStateRef = useRef<{
     dist: number;
@@ -200,59 +148,70 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
 
   const canEdit = board?.role === "owner" || board?.role === "editor";
 
+  const hasGroupedSelection = useMemo(
+    () => selectedIds.length > 0 && elements.some((el) => selectedIds.includes(el.id) && Boolean(el.data.groupId)),
+    [elements, selectedIds]
+  );
+
+  const showArrowRouting = useMemo(
+    () => tool === "arrow" || elements.some((el) => selectedIds.includes(el.id) && el.type === "arrow"),
+    [tool, elements, selectedIds]
+  );
+
   const sendWs = useCallback((payload: Record<string, unknown>) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify(payload));
     }
   }, []);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-  }, []);
-
-  useEffect(() => {
-    if (!toast) return;
-    const t = setTimeout(() => setToast(null), 2500);
-    return () => clearTimeout(t);
-  }, [toast]);
-
-  // Close Export dropdown on outside click
-  useEffect(() => {
-    if (!showExportMenu) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
-        setShowExportMenu(false);
-      }
-    };
-    window.addEventListener("pointerdown", onPointerDown);
-    return () => window.removeEventListener("pointerdown", onPointerDown);
-  }, [showExportMenu]);
-
-  // Load board & connect WebSocket with auto-reconnect
+  // Load board & connect WebSocket with auto-reconnect, token refresh, and state resync
   useEffect(() => {
     reset();
     let cancelled = false;
     let reconnectTimer: number | undefined;
+    let hasConnectedOnce = false;
 
-    const connectWs = () => {
+    const connectWs = async (isReconnect = false) => {
       if (cancelled) return;
+      if (isReconnect) {
+        await refreshAccessToken();
+        if (cancelled) return;
+      }
       const ws = new WebSocket(buildWsUrl(boardId, clientIdRef.current, shareToken));
       wsRef.current = ws;
 
       ws.onopen = () => {
-        if (!cancelled) setWsStatus("connected");
+        if (cancelled) return;
+        setWsStatus("connected");
+        if (hasConnectedOnce) {
+          // Resync missed board edits after a reconnect
+          api
+            .getBoard(boardId, shareToken)
+            .then((detail) => {
+              if (cancelled) return;
+              setBoard(detail);
+              setElements(detail.elements);
+            })
+            .catch(() => {});
+        }
+        hasConnectedOnce = true;
       };
 
       ws.onmessage = (ev) => {
-        const msg = JSON.parse(ev.data);
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(ev.data) as Record<string, unknown>;
+        } catch {
+          return;
+        }
         if (msg.type === "presence") {
-          setPresence(msg.users);
+          setPresence(msg.users as Parameters<typeof setPresence>[0]);
         } else if (msg.type === "cursor") {
-          updateCursor(msg);
-        } else if (msg.type === "element_upsert") {
-          useBoardStore.getState().upsertElement(msg.element, false);
+          updateCursor(msg as unknown as Parameters<typeof updateCursor>[0]);
+        } else if (msg.type === "element_upsert" && msg.element) {
+          useBoardStore.getState().upsertElement(msg.element as BoardElement, false);
         } else if (msg.type === "element_delete") {
-          for (const id of msg.ids || []) {
+          for (const id of (msg.ids as string[]) || []) {
             useBoardStore.getState().deleteElement(id, false);
           }
         } else if (msg.type === "board_clear") {
@@ -263,7 +222,9 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
       ws.onclose = () => {
         if (cancelled) return;
         setWsStatus("reconnecting");
-        reconnectTimer = window.setTimeout(connectWs, 2000);
+        reconnectTimer = window.setTimeout(() => {
+          void connectWs(true);
+        }, 2000);
       };
     };
 
@@ -274,7 +235,10 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
         if (cancelled) return;
         setBoard(detail);
         setElements(detail.elements);
-        connectWs();
+        if (detail.role === "viewer") {
+          setTool("select");
+        }
+        void connectWs(false);
       })
       .catch((err) => {
         if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load board");
@@ -286,7 +250,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
       wsRef.current?.close();
       wsRef.current = null;
     };
-  }, [boardId, shareToken, reset, setElements, setPresence, updateCursor]);
+  }, [boardId, shareToken, reset, setElements, setPresence, updateCursor, setTool]);
 
   const handleUndo = useCallback(() => {
     if (!canEdit) return;
@@ -337,7 +301,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     commitSnapshot(prev, [...prev, ...copies]);
     for (const c of copies) sendWs({ type: "element_upsert", element: c });
     setSelectedIds(copies.map((c) => c.id));
-    showToast(copies.length === 1 ? "Duplicated element" : `Duplicated ${copies.length} elements`);
+    showToast(copies.length === 1 ? "Duplicated element" : `Duplicated ${copies.length} elements`, "success");
   }, [canEdit, selectedIds, commitSnapshot, sendWs, setSelectedIds, showToast]);
 
   const handleGroupToggle = useCallback(
@@ -355,7 +319,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
         for (const el of next) {
           if (selSet.has(el.id)) sendWs({ type: "element_upsert", element: el });
         }
-        showToast("Ungrouped");
+        showToast("Ungrouped elements", "info");
       } else if (selectedIds.length >= 2) {
         const newGroupId = generateId();
         const next = prev.map((el) =>
@@ -365,7 +329,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
         for (const el of next) {
           if (selSet.has(el.id)) sendWs({ type: "element_upsert", element: el });
         }
-        showToast(`Grouped ${selectedIds.length} elements`);
+        showToast(`Grouped ${selectedIds.length} elements`, "success");
       }
     },
     [canEdit, selectedIds, commitSnapshot, sendWs, showToast]
@@ -437,19 +401,23 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     });
   }, [setCamera]);
 
+  const anyModalOpen =
+    showShare || showShortcuts || showClearConfirm || showRenameModal || Boolean(pendingImport) || Boolean(alertMessage);
+
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (editingText) return;
+      if (editingText || anyModalOpen) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
 
       if (e.key === "Escape") {
         setSelectedId(null);
-        setShowShortcuts(false);
-        setShowExportMenu(false);
       } else if (e.code === "Space") {
-        spaceDownRef.current = true;
-        setSpacePanning(true);
+        e.preventDefault();
+        if (!e.repeat) {
+          spaceDownRef.current = true;
+          setSpacePanning(true);
+        }
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
         if (e.shiftKey) handleRedo();
@@ -465,10 +433,10 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
         handleGroupToggle(e.shiftKey);
       } else if ((e.metaKey || e.ctrlKey) && (e.key === "=" || e.key === "+")) {
         e.preventDefault();
-        setCamera((c) => ({ ...c, zoom: Math.min(4, Number((c.zoom + 0.1).toFixed(2))) }));
+        setCamera((c) => ({ ...c, zoom: clampZoom(c.zoom + 0.1) }));
       } else if ((e.metaKey || e.ctrlKey) && e.key === "-") {
         e.preventDefault();
-        setCamera((c) => ({ ...c, zoom: Math.max(0.2, Number((c.zoom - 0.1).toFixed(2))) }));
+        setCamera((c) => ({ ...c, zoom: clampZoom(c.zoom - 0.1) }));
       } else if ((e.metaKey || e.ctrlKey) && e.key === "0") {
         e.preventDefault();
         setCamera({ x: 0, y: 0, zoom: 1 });
@@ -496,22 +464,40 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setSelectedId(null);
-        setShowShortcuts(false);
-        setShowExportMenu(false);
-      } else if (e.code === "Space") {
+      if (e.code === "Space") {
         spaceDownRef.current = false;
         setSpacePanning(false);
       }
     };
+    const onBlur = () => {
+      spaceDownRef.current = false;
+      isPanningRef.current = false;
+      setSpacePanning(false);
+      setActivePanning(false);
+    };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
     };
-  }, [editingText, selectedIds, canEdit, handleDeleteSelected, handleGroupToggle, handleUndo, handleRedo, handleDuplicateSelected, fitToContent, setCamera, setSelectedId, setTool]);
+  }, [
+    editingText,
+    anyModalOpen,
+    selectedIds,
+    canEdit,
+    handleDeleteSelected,
+    handleGroupToggle,
+    handleUndo,
+    handleRedo,
+    handleDuplicateSelected,
+    fitToContent,
+    setCamera,
+    setSelectedId,
+    setTool,
+  ]);
 
   // Clear selection when switching away from Select tool
   useEffect(() => {
@@ -534,33 +520,28 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     return () => cancelAnimationFrame(raf);
   }, [editingText?.id]);
 
-  // Attach non-passive wheel listener so Ctrl+Wheel zoom can preventDefault without console warnings
+  // Non-passive wheel listener for smooth trackpad pinch-zoom, two-finger pan, and Shift+Wheel horizontal pan
   const hasBoard = board !== null;
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const { dx, dy } = normalizeWheelDelta(e);
       if (e.ctrlKey || e.metaKey) {
-        e.preventDefault();
         const rect = canvas.getBoundingClientRect();
         const sx = e.clientX - rect.left;
         const sy = e.clientY - rect.top;
-        const factor = e.deltaY < 0 ? 1.1 : 0.9;
-        setCamera((c) => {
-          const nextZoom = Math.min(4, Math.max(0.2, Number((c.zoom * factor).toFixed(2))));
-          const wx = sx / c.zoom - c.x;
-          const wy = sy / c.zoom - c.y;
-          return {
-            zoom: nextZoom,
-            x: sx / nextZoom - wx,
-            y: sy / nextZoom - wy,
-          };
-        });
+        const factor = wheelDeltaToZoomFactor(dy);
+        setCamera((c) => zoomAtPoint(c, sx, sy, c.zoom * factor));
       } else {
+        // Support Shift+Wheel horizontal pan on standard mice without horizontal scroll
+        const panDx = e.shiftKey && dx === 0 ? dy : dx;
+        const panDy = e.shiftKey && dx === 0 ? 0 : dy;
         setCamera((c) => ({
           ...c,
-          x: c.x - e.deltaX / c.zoom,
-          y: c.y - e.deltaY / c.zoom,
+          x: c.x - panDx / c.zoom,
+          y: c.y - panDy / c.zoom,
         }));
       }
     };
@@ -568,7 +549,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     return () => canvas.removeEventListener("wheel", onWheel);
   }, [hasBoard, setCamera]);
 
-  // Render loop (reads store state directly to avoid restarting RAF on cursor/element updates)
+  // Render loop
   useEffect(() => {
     let rafId = 0;
     const render = () => {
@@ -655,7 +636,6 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
         }
         continue;
       }
-
       if (el.type === "line") {
         const result = eraseLineAt(el, wx, wy, radius, generateId);
         if (result === null) {
@@ -666,7 +646,6 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
         }
         continue;
       }
-
       if (hitTest([el], wx, wy, radius)) {
         changed = true;
       } else {
@@ -713,7 +692,6 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     if (e.pointerType === "touch") {
       activeTouchesRef.current.set(e.pointerId, { sx, sy });
       if (activeTouchesRef.current.size === 2) {
-        // Two-finger pinch/pan: cancel any accidental single-finger draw/drag
         drawingElRef.current = null;
         draggingRef.current = null;
         isErasingRef.current = false;
@@ -736,7 +714,6 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
         return;
       }
       if (activeTouchesRef.current.size > 2) return;
-      // Palm rejection: ignore single-finger touch shortly after active stylus use
       if (Date.now() - lastPenSeenRef.current < 1500) {
         return;
       }
@@ -748,8 +725,9 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
       e.preventDefault();
       e.currentTarget.setPointerCapture(e.pointerId);
       isPanningRef.current = true;
-      if (e.button === 2) setRightPanning(true);
-      panStartRef.current = { x: sx, y: sy, camX: camera.x, camY: camera.y };
+      setActivePanning(true);
+      const curCam = useBoardStore.getState().camera;
+      panStartRef.current = { x: sx, y: sy, camX: curCam.x, camY: curCam.y, zoom: curCam.zoom };
       return;
     }
 
@@ -826,9 +804,8 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
         });
         return;
       }
-      const id = generateId();
       setEditingText({
-        id,
+        id: generateId(),
         x: world.x,
         y: world.y,
         value: "",
@@ -900,7 +877,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
         const newMidX = (pts[0].sx + pts[1].sx) / 2;
         const newMidY = (pts[0].sy + pts[1].sy) / 2;
         const base = pinchStateRef.current;
-        const nextZoom = Math.min(4, Math.max(0.2, Number((base.zoom * (newDist / base.dist)).toFixed(2))));
+        const nextZoom = clampZoom(base.zoom * (newDist / base.dist));
         const wx = base.midX / base.zoom - base.camX;
         const wy = base.midY / base.zoom - base.camY;
         setCamera({
@@ -924,8 +901,8 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     }
 
     if (isPanningRef.current) {
-      const dx = (sx - panStartRef.current.x) / camera.zoom;
-      const dy = (sy - panStartRef.current.y) / camera.zoom;
+      const dx = (sx - panStartRef.current.x) / panStartRef.current.zoom;
+      const dy = (sy - panStartRef.current.y) / panStartRef.current.zoom;
       setCamera((c) => ({ ...c, x: panStartRef.current.camX + dx, y: panStartRef.current.camY + dy }));
       return;
     }
@@ -956,7 +933,6 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
         };
       });
 
-      // Keep bound arrows snapped to moved shapes
       const byId = new Map(nextElements.map((el) => [el.id, el]));
       const withArrows = nextElements.map((el) => {
         if (el.type !== "arrow") return el;
@@ -1024,6 +1000,9 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
   };
 
   const handlePointerUp = (e?: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e && e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
     if (e && e.pointerType === "touch") {
       activeTouchesRef.current.delete(e.pointerId);
       if (activeTouchesRef.current.size < 2) {
@@ -1037,12 +1016,12 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
       eraseSnapshotRef.current = null;
       if (prev) {
         const current = useBoardStore.getState().elements;
-        const prevMap = new Map(prev.map((e) => [e.id, e]));
-        const currMap = new Map(current.map((e) => [e.id, e]));
-        const deletedIds = prev.filter((e) => !currMap.has(e.id)).map((e) => e.id);
-        const upserted = current.filter((e) => {
-          const old = prevMap.get(e.id);
-          return !old || JSON.stringify(old) !== JSON.stringify(e);
+        const prevMap = new Map(prev.map((el) => [el.id, el]));
+        const currMap = new Map(current.map((el) => [el.id, el]));
+        const deletedIds = prev.filter((el) => !currMap.has(el.id)).map((el) => el.id);
+        const upserted = current.filter((el) => {
+          const old = prevMap.get(el.id);
+          return !old || JSON.stringify(old) !== JSON.stringify(el);
         });
         if (deletedIds.length > 0 || upserted.length > 0) {
           commitSnapshot(prev, current);
@@ -1055,14 +1034,14 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
 
     if (isPanningRef.current) {
       isPanningRef.current = false;
-      setRightPanning(false);
+      setActivePanning(false);
       return;
     }
 
     if (draggingRef.current) {
       const { prevSnapshot } = draggingRef.current;
       const current = useBoardStore.getState().elements;
-      const prevMap = new Map(prevSnapshot.map((e) => [e.id, e]));
+      const prevMap = new Map(prevSnapshot.map((el) => [el.id, el]));
       const changed = current.filter((el) => {
         const old = prevMap.get(el.id);
         return !old || JSON.stringify(old) !== JSON.stringify(el);
@@ -1125,25 +1104,22 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     if (!editingText) return;
     const text = editingText.value.trim();
     const existing = elements.find((item) => item.id === editingText.id);
-    if (existing && editingText.isShapeLabel) {
+    if (existing && (editingText.isShapeLabel || editingText.isSticky)) {
       const updated: BoardElement = {
         ...existing,
-        data: {
-          ...existing.data,
-          text,
-        },
+        data: { ...existing.data, text },
       };
       upsertElement(updated, true);
       sendWs({ type: "element_upsert", element: updated });
+    } else if (existing && !text) {
+      // Remove standalone empty text element when cleared
+      const prev = useBoardStore.getState().elements;
+      commitSnapshot(prev, prev.filter((item) => item.id !== existing.id));
+      sendWs({ type: "element_delete", ids: [existing.id] });
+      setSelectedIds([]);
     } else if (text) {
       const el: BoardElement = existing
-        ? {
-            ...existing,
-            data: {
-              ...existing.data,
-              text,
-            },
-          }
+        ? { ...existing, data: { ...existing.data, text } }
         : {
             id: editingText.id,
             type: editingText.isSticky ? "sticky" : "text",
@@ -1181,12 +1157,26 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
     if (!file || !board) return;
     try {
       const parsed = JSON.parse(await file.text());
-      if (!Array.isArray(parsed)) throw new Error("Expected array");
-      setPendingImport(parsed as BoardElement[]);
+      const result = validateImportedElements(parsed);
+      if ("error" in result) {
+        setAlertMessage({ title: "Invalid JSON File", message: result.error });
+        return;
+      }
+      if (result.valid.length === 0) {
+        setAlertMessage({
+          title: "No Valid Elements Found",
+          message:
+            result.invalidCount > 0
+              ? `Found ${result.invalidCount} item(s), but none matched the Sketchboard element schema.`
+              : "The selected JSON file contains an empty array.",
+        });
+        return;
+      }
+      setPendingImport({ fileName: file.name, validation: result });
     } catch {
       setAlertMessage({
         title: "Invalid JSON File",
-        message: "The selected file could not be imported. Please choose a valid JSON board export.",
+        message: "The selected file could not be parsed. Please choose a valid JSON board export.",
       });
     } finally {
       e.target.value = "";
@@ -1195,8 +1185,8 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
 
   const executeImport = async (mode: "merge" | "replace") => {
     if (!pendingImport || !board) return;
-    const toImport = pendingImport;
-    setPendingImport(null);
+    const toImport = pendingImport.validation.valid;
+    setImportBusy(true);
     try {
       if (mode === "replace") {
         clearBoard(true);
@@ -1213,26 +1203,35 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
       for (const el of saved) {
         sendWs({ type: "element_upsert", element: el });
       }
+      setPendingImport(null);
       showToast(
-        `${mode === "replace" ? "Replaced with" : "Merged"} ${saved.length} element${saved.length === 1 ? "" : "s"}`
+        `${mode === "replace" ? "Replaced with" : "Merged"} ${saved.length} element${saved.length === 1 ? "" : "s"}`,
+        "success"
       );
-    } catch {
+    } catch (err) {
+      setPendingImport(null);
       setAlertMessage({
         title: "Import Failed",
-        message: "Could not import elements into this board. Please verify the JSON structure.",
+        message:
+          err instanceof Error
+            ? err.message
+            : "Could not import elements into this board. Please verify the JSON structure.",
       });
+    } finally {
+      setImportBusy(false);
     }
   };
 
   if (error) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50 p-6">
-        <div className="rounded-2xl bg-white border border-slate-200 p-8 max-w-md text-center shadow-sm">
-          <h2 className="text-lg font-semibold text-slate-900 mb-2">Unable to open board</h2>
-          <p className="text-sm text-slate-500 mb-6">{error}</p>
+        <div className="rounded-2xl bg-white border border-slate-200 p-8 max-w-md text-center shadow-sm space-y-3">
+          <h2 className="text-lg font-semibold text-slate-900">Unable to open board</h2>
+          <p className="text-sm text-slate-500">{error}</p>
           <button
+            type="button"
             onClick={onBack}
-            className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
+            className="mt-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 transition"
           >
             Back to Dashboard
           </button>
@@ -1254,572 +1253,176 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
 
   return (
     <div className="relative h-screen w-screen overflow-hidden select-none bg-slate-50">
-      {/* Top Floating Bar */}
-      <header className="absolute top-2.5 left-2.5 right-2.5 z-30 flex items-center justify-between pointer-events-none">
-        <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200/80 px-2.5 py-1 shadow-sm">
-          <button
-            onClick={onBack}
-            className="rounded-lg p-1 text-slate-600 hover:bg-slate-100"
-            title="Back to Dashboard"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-          </button>
-          {board?.role === "owner" ? (
-            <button
-              onClick={() => {
-                setRenameError(null);
-                setShowRenameModal(true);
-              }}
-              title="Rename board"
-              className="group inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-xs font-semibold text-slate-900 hover:bg-slate-100 transition"
-            >
-              <span>{board.name}</span>
-              <Pencil className="h-3 w-3 text-slate-400 group-hover:text-indigo-600 transition" />
-            </button>
-          ) : (
-            <span className="font-semibold text-xs text-slate-900 px-1">
-              {board?.name || "Loading..."}
-            </span>
-          )}
-          {board && (
-            <span className="inline-flex items-center gap-1 text-[10px] font-medium capitalize bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded-full">
-              {board.role === "owner" ? (
-                <Crown className="h-2.5 w-2.5 text-amber-500" />
-              ) : board.role === "editor" ? (
-                <Pencil className="h-2.5 w-2.5 text-indigo-500" />
-              ) : (
-                <Eye className="h-2.5 w-2.5 text-slate-500" />
-              )}
-              {board.role}
-            </span>
-          )}
-          <span
-            title={
-              wsStatus === "connected"
-                ? "Real-time sync connected"
-                : wsStatus === "reconnecting"
-                  ? "Reconnecting to real-time sync..."
-                  : "Connecting..."
-            }
-            className={`inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded-full ${
-              wsStatus === "connected"
-                ? "bg-emerald-50 text-emerald-700"
-                : "bg-amber-50 text-amber-700"
-            }`}
-          >
-            {wsStatus === "connected" ? (
-              <Wifi className="h-2.5 w-2.5 text-emerald-600" />
-            ) : (
-              <WifiOff className="h-2.5 w-2.5 text-amber-600 animate-pulse" />
-            )}
-            {wsStatus === "connected" ? "Live" : wsStatus === "reconnecting" ? "Reconnecting" : "Connecting"}
-          </span>
-        </div>
+      <TopBar
+        board={board}
+        canEdit={canEdit}
+        wsStatus={wsStatus}
+        presence={presence}
+        onBack={onBack}
+        onRename={() => {
+          setRenameError(null);
+          setShowRenameModal(true);
+        }}
+        onShare={() => setShowShare(true)}
+        onExportPNG={() => {
+          exportPNG(elements, board.name);
+          showToast("Exported board as PNG", "success");
+        }}
+        onExportSVG={() => {
+          exportSVG(elements, board.name);
+          showToast("Exported board as SVG", "success");
+        }}
+        onExportJSON={() => {
+          exportJSON(elements, board.name);
+          showToast("Exported board as JSON", "success");
+        }}
+        onImportClick={() => fileInputRef.current?.click()}
+      />
 
-        <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200/80 px-2.5 py-1 shadow-sm">
-          {/* Active Collaborators */}
-          <div className="flex -space-x-1.5 mr-0.5">
-            {presence.slice(0, 5).map((u) => (
-              <div
-                key={u.client_id}
-                title={`${u.username} (${u.role})`}
-                style={{ backgroundColor: u.color }}
-                className="h-6 w-6 rounded-full border-2 border-white flex items-center justify-center text-[10px] font-bold text-white shadow-xs"
-              >
-                {u.username.slice(0, 2).toUpperCase()}
-              </div>
-            ))}
-          </div>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="application/json,.json"
+        onChange={handleImportJson}
+        className="hidden"
+      />
 
-          {board && (
-            <button
-              onClick={() => setShowShare(true)}
-              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-indigo-700"
-            >
-              <Share2 className="h-3 w-3" />
-              Share
-            </button>
-          )}
+      <Toolbar
+        tool={tool}
+        canEdit={canEdit}
+        canUndo={undoStack.length > 0}
+        canRedo={redoStack.length > 0}
+        selectedCount={selectedIds.length}
+        hasGroupedSelection={hasGroupedSelection}
+        onSelectTool={setTool}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onGroupToggle={handleGroupToggle}
+        onClearBoard={() => setShowClearConfirm(true)}
+      />
 
-          <div ref={exportMenuRef} className="relative">
-            <button
-              onClick={() => setShowExportMenu((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              <Download className="h-3 w-3" />
-              Export
-            </button>
-            {showExportMenu && (
-              <div className="absolute right-0 mt-2 w-44 rounded-xl bg-white border border-slate-200 shadow-lg py-1 z-30">
-                <button
-                  onClick={() => {
-                    exportPNG(elements, board?.name || "board");
-                    setShowExportMenu(false);
-                  }}
-                  className="w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 flex items-center gap-2"
-                >
-                  <ImageIcon className="h-3.5 w-3.5 text-slate-400" />
-                  Export as PNG
-                </button>
-                <button
-                  onClick={() => {
-                    exportSVG(elements, board?.name || "board");
-                    setShowExportMenu(false);
-                  }}
-                  className="w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 flex items-center gap-2"
-                >
-                  <FileCode className="h-3.5 w-3.5 text-slate-400" />
-                  Export as SVG
-                </button>
-                <button
-                  onClick={() => {
-                    exportJSON(elements, board?.name || "board");
-                    setShowExportMenu(false);
-                  }}
-                  className="w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 flex items-center gap-2"
-                >
-                  <FileJson className="h-3.5 w-3.5 text-slate-400" />
-                  Export as JSON
-                </button>
-                {canEdit && (
-                  <button
-                    onClick={() => {
-                      fileInputRef.current?.click();
-                      setShowExportMenu(false);
-                    }}
-                    className="w-full text-left px-3 py-2 text-xs text-indigo-600 hover:bg-slate-50 flex items-center gap-2 border-t border-slate-100"
-                  >
-                    <Upload className="h-3.5 w-3.5" />
-                    Import JSON
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="application/json"
-            onChange={handleImportJson}
-            className="hidden"
-          />
-        </div>
-      </header>
-
-      {/* Main Toolbar */}
-      <div className="absolute top-13 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100vw-1.25rem)] overflow-x-auto flex items-center gap-0.5 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200/80 p-1 shadow-md">
-        {TOOLS.map((t) => {
-          const Icon = t.icon;
-          const active = tool === t.id;
-          const disabled = !canEdit && t.id !== "select";
-          return (
-            <button
-              key={t.id}
-              disabled={disabled}
-              onClick={() => setTool(t.id)}
-              title={t.label}
-              className={`rounded-lg p-1.5 transition shrink-0 ${
-                active
-                  ? "bg-indigo-600 text-white shadow-xs"
-                  : "text-slate-600 hover:bg-slate-100 disabled:opacity-30"
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-            </button>
-          );
-        })}
-
-        {canEdit && (
-          <>
-            <div className="h-4 w-px bg-slate-200 mx-0.5 shrink-0" />
-            <button
-              onClick={handleUndo}
-              disabled={undoStack.length === 0}
-              title="Undo (Ctrl+Z)"
-              className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-30 shrink-0"
-            >
-              <Undo2 className="h-3.5 w-3.5" />
-            </button>
-            <button
-              onClick={handleRedo}
-              disabled={redoStack.length === 0}
-              title="Redo (Ctrl+Y)"
-              className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-30 shrink-0"
-            >
-              <Redo2 className="h-3.5 w-3.5" />
-            </button>
-            <button
-              onClick={() => setShowClearConfirm(true)}
-              title="Clear Board"
-              className="rounded-lg p-1.5 text-slate-600 hover:bg-red-50 hover:text-red-600 shrink-0"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          </>
-        )}
-      </div>
-
-      {/* Style Properties Bar */}
-      {canEdit && (
-        <div className="absolute left-2.5 top-16 max-h-[calc(100vh-7.25rem)] overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden z-20 flex flex-col gap-1.5 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200/80 p-1.5 shadow-sm">
-          <div className="space-y-1">
-            <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
-              Stroke
-            </div>
-            <div className="grid grid-cols-3 gap-1 place-items-center">
-              {STROKE_COLORS.map((c) => (
-                <button
-                  key={c.value}
-                  aria-label={`Stroke color: ${c.label}`}
-                  title={c.label}
-                  onClick={() => {
-                    setStrokeColor(c.value);
-                    applyStyleToSelection({ stroke: c.value });
-                  }}
-                  style={{ backgroundColor: c.value }}
-                  className={`h-4 w-4 rounded-full border transition ${
-                    strokeColor === c.value ? "ring-2 ring-indigo-500 ring-offset-1" : "border-slate-200"
-                  }`}
-                />
-              ))}
-            </div>
-          </div>
-
-          <div className="space-y-1 border-t border-slate-100 pt-1">
-            <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
-              Fill
-            </div>
-            <div className="grid grid-cols-3 gap-1 place-items-center">
-              {FILL_COLORS.map((c) => (
-                <button
-                  key={c.value}
-                  aria-label={`Fill color: ${c.label}`}
-                  title={c.label}
-                  onClick={() => {
-                    setFillColor(c.value);
-                    applyStyleToSelection({ fill: c.value });
-                  }}
-                  style={{
-                    backgroundColor: c.value === "transparent" ? "#ffffff" : c.value,
-                    backgroundImage:
-                      c.value === "transparent"
-                        ? "linear-gradient(135deg, transparent 44%, #ef4444 45%, #ef4444 55%, transparent 56%)"
-                        : undefined,
-                  }}
-                  className={`h-4 w-4 rounded-full border transition ${
-                    fillColor === c.value ? "ring-2 ring-indigo-500 ring-offset-1" : "border-slate-300"
-                  }`}
-                />
-              ))}
-            </div>
-          </div>
-
-          <div className="space-y-1 border-t border-slate-100 pt-1">
-            <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
-              Size
-            </div>
-            <div className="grid grid-cols-2 gap-0.5">
-              {SIZE_PRESETS.map((w) => (
-                <button
-                  key={w}
-                  aria-label={
-                    tool === "eraser"
-                      ? `Size ${w} (eraser radius ${getEraserRadius(w)}px)`
-                      : `Stroke width ${w}px`
-                  }
-                  title={
-                    tool === "eraser"
-                      ? `Eraser ${getEraserRadius(w) * 2}px`
-                      : `${w}px`
-                  }
-                  onClick={() => {
-                    setStrokeWidth(w);
-                    applyStyleToSelection({ strokeWidth: w });
-                  }}
-                  className={`h-4.5 w-8 rounded-md flex items-center justify-center ${
-                    strokeWidth === w ? "bg-indigo-50 text-indigo-600" : "hover:bg-slate-100"
-                  }`}
-                >
-                  <span
-                    style={{
-                      height: w,
-                      backgroundColor: tool === "eraser" ? "#0f172a" : strokeColor,
-                    }}
-                    className="w-4.5 rounded-full block"
-                  />
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="space-y-1 border-t border-slate-100 pt-1">
-            <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
-              Style
-            </div>
-            <div className="flex gap-1 justify-center">
-              {(["solid", "dashed"] as const).map((styleVal) => (
-                <button
-                  key={styleVal}
-                  aria-label={`Stroke style: ${styleVal}`}
-                  title={styleVal === "solid" ? "Solid line" : "Dashed line"}
-                  onClick={() => {
-                    setStrokeStyle(styleVal);
-                    applyStyleToSelection({ strokeStyle: styleVal });
-                  }}
-                  className={`h-5 w-7 rounded-md flex items-center justify-center ${
-                    strokeStyle === styleVal ? "bg-indigo-50 text-indigo-600" : "text-slate-500 hover:bg-slate-100"
-                  }`}
-                >
-                  <span
-                    className={`w-4 border-t-2 border-current ${
-                      styleVal === "dashed" ? "border-dashed" : "border-solid"
-                    }`}
-                  />
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="space-y-1 border-t border-slate-100 pt-1">
-            <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
-              Text
-            </div>
-            <div className="grid grid-cols-2 gap-0.5 place-items-center">
-              <button
-                aria-label="Toggle bold text"
-                title="Bold"
-                onClick={() => {
-                  const nextW: "normal" | "bold" = fontWeight === "bold" ? "normal" : "bold";
-                  setFontWeight(nextW);
-                  applyStyleToSelection({ fontWeight: nextW });
-                }}
-                className={`h-5 w-7 rounded-md flex items-center justify-center ${
-                  fontWeight === "bold" ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-100"
-                }`}
-              >
-                <Bold className="h-3 w-3" />
-              </button>
-              {(
-                [
-                  { id: "left", icon: AlignLeft },
-                  { id: "center", icon: AlignCenter },
-                  { id: "right", icon: AlignRight },
-                ] as const
-              ).map(({ id, icon: AlignIcon }) => (
-                <button
-                  key={id}
-                  aria-label={`Align text ${id}`}
-                  title={`Align ${id}`}
-                  onClick={() => {
-                    setTextAlign(id);
-                    applyStyleToSelection({ textAlign: id });
-                  }}
-                  className={`h-5 w-7 rounded-md flex items-center justify-center ${
-                    textAlign === id ? "bg-indigo-50 text-indigo-600" : "text-slate-500 hover:bg-slate-100"
-                  }`}
-                >
-                  <AlignIcon className="h-2.5 w-2.5" />
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="space-y-1 border-t border-slate-100 pt-1">
-            <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
-              Opacity
-            </div>
-            <div className="grid grid-cols-3 gap-0.5">
-              {[0.3, 0.65, 1].map((op) => (
-                <button
-                  key={op}
-                  aria-label={`Opacity ${Math.round(op * 100)}%`}
-                  title={`${Math.round(op * 100)}%`}
-                  onClick={() => {
-                    setOpacity(op);
-                    applyStyleToSelection({ opacity: op });
-                  }}
-                  className={`h-4.5 rounded-md text-[8px] font-medium px-0.5 ${
-                    opacity === op ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-100"
-                  }`}
-                >
-                  {Math.round(op * 100)}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {(tool === "arrow" || elements.some((el) => selectedIds.includes(el.id) && el.type === "arrow")) && (
-            <div className="space-y-1 border-t border-slate-100 pt-1">
-              <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 text-center">
-                Route
-              </div>
-              <div className="grid grid-cols-3 gap-0.5">
-                {(
-                  [
-                    { id: "straight", label: "Str" },
-                    { id: "elbow", label: "Elb" },
-                    { id: "curved", label: "Crv" },
-                  ] as const
-                ).map((rt) => (
-                  <button
-                    key={rt.id}
-                    aria-label={`Arrow routing: ${rt.id}`}
-                    title={`Arrow ${rt.id}`}
-                    onClick={() => {
-                      setArrowRouting(rt.id);
-                      applyStyleToSelection({ routing: rt.id }, "arrow");
-                    }}
-                    className={`h-4.5 rounded-md text-[8px] font-medium px-0.5 ${
-                      arrowRouting === rt.id ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-100"
-                    }`}
-                  >
-                    {rt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {selectedIds.length > 0 && (
-            <div className="border-t border-slate-100 pt-1 flex gap-1 justify-center">
-              <button
-                onClick={handleDuplicateSelected}
-                aria-label="Duplicate selected element"
-                title="Duplicate Selected (Ctrl+D)"
-                className="rounded-md p-1 text-slate-600 hover:bg-slate-100 hover:text-indigo-600"
-              >
-                <Copy className="h-3.5 w-3.5" />
-              </button>
-              <button
-                onClick={handleDeleteSelected}
-                aria-label="Delete selected element"
-                title="Delete Selected (Del)"
-                className="rounded-md p-1 text-red-500 hover:bg-red-50 hover:text-red-700"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
+      {!canEdit && (
+        <div className="pointer-events-none absolute top-24 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-1.5 rounded-full bg-slate-900/80 backdrop-blur-xs px-3 py-1 text-[11px] font-medium text-white shadow-sm">
+          <Eye className="h-3 w-3 text-slate-300" />
+          Read-only view access
         </div>
       )}
 
-      {/* Keyboard Shortcuts Help */}
-      <div className="absolute bottom-3 left-3 z-20">
-        <button
-          onClick={() => setShowShortcuts((v) => !v)}
-          aria-label="Keyboard Shortcuts"
-          title="Keyboard Shortcuts"
-          className="h-8 w-8 rounded-lg bg-white/95 backdrop-blur-md border border-slate-200/80 shadow-sm flex items-center justify-center text-slate-600 hover:bg-slate-100"
-        >
-          <HelpCircle className="h-3.5 w-3.5" />
-        </button>
-        {showShortcuts && (
-          <div className="absolute bottom-10 left-0 w-64 rounded-xl bg-white border border-slate-200 shadow-xl p-3.5 text-xs space-y-2">
-            <div className="font-semibold text-slate-900 pb-1 border-b border-slate-100">
-              Shortcuts
-            </div>
-            <div className="grid grid-cols-2 gap-y-1 text-slate-600">
-              <span>Select / Move</span><span className="text-right font-mono text-slate-800">V</span>
-              <span>Pan Canvas</span><span className="text-right font-mono text-slate-800">Right-Drag / Space</span>
-              <span>Pen / Rect / Oval</span><span className="text-right font-mono text-slate-800">P / R / O</span>
-              <span>Line / Arrow</span><span className="text-right font-mono text-slate-800">L / A</span>
-              <span>Text / Sticky</span><span className="text-right font-mono text-slate-800">T / S</span>
-              <span>Eraser</span><span className="text-right font-mono text-slate-800">E</span>
-              <span>Undo / Redo</span><span className="text-right font-mono text-slate-800">Ctrl+Z / Y</span>
-              <span>Duplicate</span><span className="text-right font-mono text-slate-800">Ctrl+D</span>
-              <span>Group / Ungroup</span><span className="text-right font-mono text-slate-800">Ctrl+G / Shift+G</span>
-              <span>Delete Selected</span><span className="text-right font-mono text-slate-800">Del</span>
-              <span>Zoom</span><span className="text-right font-mono text-slate-800">Ctrl + / - / 0</span>
-              <span>Fit to Content</span><span className="text-right font-mono text-slate-800">Shift+1</span>
-              <span>Edit Label</span><span className="text-right font-mono text-slate-800">Double-click</span>
-            </div>
-          </div>
-        )}
-      </div>
+      {canEdit && (
+        <StylePanel
+          tool={tool}
+          selectedCount={selectedIds.length}
+          showArrowRouting={showArrowRouting}
+          strokeColor={strokeColor}
+          fillColor={fillColor}
+          strokeWidth={strokeWidth}
+          strokeStyle={strokeStyle}
+          fontWeight={fontWeight}
+          textAlign={textAlign}
+          opacity={opacity}
+          arrowRouting={arrowRouting}
+          onStrokeColor={setStrokeColor}
+          onFillColor={setFillColor}
+          onStrokeWidth={setStrokeWidth}
+          onStrokeStyle={setStrokeStyle}
+          onFontWeight={setFontWeight}
+          onTextAlign={setTextAlign}
+          onOpacity={setOpacity}
+          onArrowRouting={setArrowRouting}
+          applyStyleToSelection={applyStyleToSelection}
+          onDuplicateSelected={handleDuplicateSelected}
+          onDeleteSelected={handleDeleteSelected}
+        />
+      )}
 
-      {/* Minimap */}
+      {elements.length === 0 && !editingText && (
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-6">
+          <div className="rounded-2xl border border-dashed border-slate-300/80 bg-white/60 backdrop-blur-[1px] px-5 py-3.5 text-center max-w-xs">
+            <p className="text-xs font-semibold text-slate-600">
+              {canEdit ? "Blank canvas ready" : "Nothing drawn yet"}
+            </p>
+            {canEdit && (
+              <p className="text-[11px] text-slate-400 mt-1">
+                Pick a tool above or press <kbd className="rounded bg-slate-100 px-1 font-mono text-[10px] text-slate-600">P</kbd> pen,{" "}
+                <kbd className="rounded bg-slate-100 px-1 font-mono text-[10px] text-slate-600">S</kbd> sticky,{" "}
+                <kbd className="rounded bg-slate-100 px-1 font-mono text-[10px] text-slate-600">T</kbd> text.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Keyboard Shortcuts Button */}
+      <button
+        type="button"
+        onClick={() => setShowShortcuts(true)}
+        aria-label="Keyboard Shortcuts"
+        title="Keyboard Shortcuts"
+        className="absolute bottom-3 left-3 z-20 h-8 w-8 rounded-lg bg-white/95 backdrop-blur-md border border-slate-200/80 shadow-sm flex items-center justify-center text-slate-600 hover:bg-slate-100 transition"
+      >
+        <HelpCircle className="h-3.5 w-3.5" />
+      </button>
+
       {showMinimap && elements.length > 0 && <Minimap viewportRef={canvasRef} />}
 
-      {/* Zoom Controls */}
-      <div className="absolute bottom-3 right-3 z-20 flex items-center gap-0.5 rounded-lg bg-white/95 backdrop-blur-md border border-slate-200/80 px-1.5 py-0.5 shadow-sm">
-        <button
-          onClick={() => setShowMinimap((v) => !v)}
-          aria-label={showMinimap ? "Hide minimap" : "Show minimap"}
-          title={showMinimap ? "Hide Minimap" : "Show Minimap"}
-          className={`p-1 rounded-md ${
-            showMinimap ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-100"
-          }`}
-        >
-          <MapIcon className="h-3 w-3" />
-        </button>
-        <div className="h-3.5 w-px bg-slate-200 mx-0.5" />
-        <button
-          onClick={() => setCamera((c) => ({ ...c, zoom: Math.max(0.2, Number((c.zoom - 0.1).toFixed(2))) }))}
-          aria-label="Zoom out"
-          title="Zoom Out"
-          className="p-1 text-slate-600 hover:bg-slate-100 rounded-md"
-        >
-          <Minus className="h-3 w-3" />
-        </button>
-        <button
-          onClick={() => setCamera({ x: 0, y: 0, zoom: 1 })}
-          aria-label={`Reset zoom, currently ${Math.round(camera.zoom * 100)}%`}
-          title="Reset View (100%)"
-          className="px-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 rounded-md py-0.5"
-        >
-          {Math.round(camera.zoom * 100)}%
-        </button>
-        <button
-          onClick={() => setCamera((c) => ({ ...c, zoom: Math.min(4, Number((c.zoom + 0.1).toFixed(2))) }))}
-          aria-label="Zoom in"
-          title="Zoom In"
-          className="p-1 text-slate-600 hover:bg-slate-100 rounded-md"
-        >
-          <Plus className="h-3 w-3" />
-        </button>
-        <div className="h-3.5 w-px bg-slate-200 mx-0.5" />
-        <button
-          onClick={fitToContent}
-          aria-label="Fit to content"
-          title="Fit to Content (Shift+1)"
-          className="p-1 text-slate-600 hover:bg-slate-100 rounded-md"
-        >
-          <Maximize2 className="h-3 w-3" />
-        </button>
-      </div>
-
-      {/* Toast Notification */}
-      {toast && (
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 rounded-xl bg-slate-900 text-white px-4 py-2 text-xs font-medium shadow-lg">
-          {toast}
-        </div>
-      )}
+      <ZoomControls
+        zoom={camera.zoom}
+        showMinimap={showMinimap}
+        onToggleMinimap={() => setShowMinimap((v) => !v)}
+        onZoomOut={() => {
+          const rect = canvasRef.current?.getBoundingClientRect();
+          setCamera((c) =>
+            rect ? zoomAtPoint(c, rect.width / 2, rect.height / 2, c.zoom / 1.15) : { ...c, zoom: Math.max(MIN_ZOOM, c.zoom / 1.15) }
+          );
+        }}
+        onZoomIn={() => {
+          const rect = canvasRef.current?.getBoundingClientRect();
+          setCamera((c) =>
+            rect ? zoomAtPoint(c, rect.width / 2, rect.height / 2, c.zoom * 1.15) : { ...c, zoom: Math.min(MAX_ZOOM, c.zoom * 1.15) }
+          );
+        }}
+        onResetZoom={() => setCamera({ x: 0, y: 0, zoom: 1 })}
+        onFitToContent={fitToContent}
+      />
 
       {/* Inline Text / Sticky Input */}
       {editingText && (
-        <textarea
-          ref={textareaRef}
-          autoFocus
-          value={editingText.value}
-          onChange={(e) => setEditingText({ ...editingText, value: e.target.value })}
-          onBlur={commitTextEdit}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              commitTextEdit();
-            } else if (e.key === "Escape") {
-              setEditingText(null);
-            }
-          }}
+        <div
           style={{
             left: (editingText.x + camera.x) * camera.zoom,
             top: (editingText.y + camera.y) * camera.zoom,
           }}
-          placeholder={editingText.isSticky ? "Sticky note..." : "Type text..."}
-          className={`absolute z-30 select-text min-w-[160px] min-h-[40px] rounded-lg border border-indigo-500 p-2 text-sm shadow-md focus:outline-none ${
-            editingText.isSticky ? "bg-yellow-200 text-slate-900" : "bg-white text-slate-900"
-          }`}
-        />
+          className="absolute z-30 flex flex-col gap-1"
+        >
+          <textarea
+            ref={textareaRef}
+            autoFocus
+            value={editingText.value}
+            onChange={(e) => setEditingText({ ...editingText, value: e.target.value })}
+            onBlur={commitTextEdit}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                commitTextEdit();
+              } else if (e.key === "Escape") {
+                setEditingText(null);
+              }
+            }}
+            placeholder={
+              editingText.isShapeLabel
+                ? "Add label..."
+                : editingText.isSticky
+                  ? "Sticky note..."
+                  : "Type text..."
+            }
+            className={`select-text min-w-[160px] min-h-[44px] rounded-lg border-2 border-indigo-500 p-2 text-sm shadow-lg focus:outline-none ${
+              editingText.isSticky ? "bg-yellow-200 text-slate-900" : "bg-white text-slate-900"
+            }`}
+          />
+          <span className="self-start rounded bg-slate-900/80 px-1.5 py-0.5 text-[10px] text-white/90 shadow-xs">
+            Enter to save · Shift+Enter newline · Esc cancel
+          </span>
+        </div>
       )}
 
       {/* Infinite Canvas */}
@@ -1860,20 +1463,22 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
             });
           }
         }}
-        className={`h-full w-full block touch-none ${
-          rightPanning || spacePanning
-            ? "cursor-whiteboard-hand"
-            : tool === "select"
-              ? "cursor-whiteboard-select"
-              : tool === "eraser"
-                ? "cursor-none"
-                : tool === "text"
-                  ? "cursor-whiteboard-text"
-                  : "cursor-whiteboard-crosshair"
+        className={`h-full w-full block touch-none overscroll-none ${
+          activePanning
+            ? "cursor-grabbing"
+            : spacePanning
+              ? "cursor-whiteboard-hand"
+              : tool === "select"
+                ? "cursor-whiteboard-select"
+                : tool === "eraser"
+                  ? "cursor-none"
+                  : tool === "text"
+                    ? "cursor-whiteboard-text"
+                    : "cursor-whiteboard-crosshair"
         }`}
       />
 
-      {showShare && board && (
+      {showShare && (
         <ShareModal
           board={board}
           onClose={() => setShowShare(false)}
@@ -1881,15 +1486,21 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
         />
       )}
 
-      {showRenameModal && board && (
+      {showShortcuts && <ShortcutsModal onClose={() => setShowShortcuts(false)} />}
+
+      {showRenameModal && (
         <PromptModal
           title="Rename Board"
           label="Board name"
           initialValue={board.name}
           placeholder="Enter board name..."
-          confirmLabel="Rename"
+          confirmLabel="Save Name"
           busy={renameBusy}
           error={renameError}
+          validate={(val) => {
+            if (val.trim() === board.name.trim()) return null;
+            return validateBoardName(val);
+          }}
           onSubmit={async (name) => {
             setRenameBusy(true);
             setRenameError(null);
@@ -1897,7 +1508,7 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
               const updated = await api.updateBoard(board.id, { name });
               setBoard((prev) => (prev ? { ...prev, name: updated.name } : prev));
               setShowRenameModal(false);
-              showToast("Board renamed");
+              showToast(`Renamed to "${updated.name}"`, "success");
             } catch (err) {
               setRenameError(err instanceof Error ? err.message : "Failed to rename board");
             } finally {
@@ -1911,61 +1522,28 @@ export function EditorPage({ boardId, shareToken, onBack }: EditorPageProps) {
       {showClearConfirm && (
         <ConfirmModal
           title="Clear Board"
-          message="Are you sure you want to clear the entire board? All drawings on this canvas will be removed."
+          message={`Are you sure you want to clear all ${elements.length} element${elements.length === 1 ? "" : "s"} from "${board.name}"? You can undo this immediately with Ctrl+Z.`}
           confirmLabel="Clear Board"
           variant="danger"
           onConfirm={() => {
             clearBoard(true);
             sendWs({ type: "board_clear" });
             setShowClearConfirm(false);
-            showToast("Board cleared");
+            showToast("Board cleared — press Ctrl+Z to undo", "info");
           }}
           onCancel={() => setShowClearConfirm(false)}
         />
       )}
 
       {pendingImport && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4"
-          onClick={() => setPendingImport(null)}
-        >
-          <div
-            className="w-full max-w-sm rounded-xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-4 py-3 border-b border-slate-100">
-              <h2 className="text-base font-semibold text-slate-900">Import JSON Board</h2>
-            </div>
-            <div className="px-4 py-3.5 text-xs text-slate-600 leading-relaxed">
-              Ready to import <strong>{pendingImport.length}</strong> element
-              {pendingImport.length === 1 ? "" : "s"}. Do you want to merge them with the current
-              board or replace everything on it?
-            </div>
-            <div className="flex items-center justify-end gap-2 px-4 py-3 bg-slate-50 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={() => setPendingImport(null)}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => executeImport("replace")}
-                className="rounded-xl bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
-              >
-                Replace
-              </button>
-              <button
-                type="button"
-                onClick={() => executeImport("merge")}
-                className="rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
-              >
-                Merge
-              </button>
-            </div>
-          </div>
-        </div>
+        <ImportModal
+          fileName={pendingImport.fileName}
+          validation={pendingImport.validation}
+          currentElementCount={elements.length}
+          busy={importBusy}
+          onImport={executeImport}
+          onCancel={() => setPendingImport(null)}
+        />
       )}
 
       {alertMessage && (
