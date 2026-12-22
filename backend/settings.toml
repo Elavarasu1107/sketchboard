@@ -5,6 +5,7 @@ IAM_JWKS_URL = "http://iam-backend:8000/.well-known/jwks.json"
 IAM_ISSUER = "urn:iam:7d1c49cc-aa2f-4883-b469-7181dce9f0df"
 IAM_ORG_SLUG = "sketchboard"
 IAM_APP_CLIENT_ID = "cli_4ee6914d159fc86a"
+IAM_APP_ID = "01a292ac-2aec-71fb-9938-963906fe06d2"
 IAM_ALGORITHM = "EdDSA"
 CORS_ORIGINS = [
     "http://localhost:5173",

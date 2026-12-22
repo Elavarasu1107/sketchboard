@@ -50,7 +50,11 @@ def decode_access_token(token: str) -> dict | None:
             signing_key.key,
             algorithms=[settings.IAM_ALGORITHM],
             issuer=settings.IAM_ISSUER,
-            options={"require": ["sub", "org_id", "app_id", "sid", "exp", "iat", "iss"]},
+            audience=settings.IAM_APP_ID,
+            options={
+                "require": ["sub", "org_id", "app_id", "sid", "exp", "iat", "iss", "aud"],
+                "verify_aud": True,
+            },
         )
     except Exception:
         return None
